@@ -196,6 +196,13 @@ main,
   font-variant-numeric: tabular-nums;
 }
 
+.colores {
+  margin: 0;
+  font-size: var(--t-micro, 0.75rem);
+  color: var(--apagado);
+  opacity: 0.8;
+}
+
 /* ---------- lista de precios ---------- */
 
 .precios {

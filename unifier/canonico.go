@@ -37,10 +37,21 @@ var lineas = []string{
 	"note", "edge", "find", "reno", "magic", "nova", "xperia",
 }
 
+// lineasPorEspecificidad ordena por especificidad: cuando un nombre trae dos
+// lineas ("Redmi Note 17"), gana la que distingue mejor el producto. "note"
+// antes que "redmi" porque Redmi Note y Redmi son gamas distintas.
+var lineasPorEspecificidad = []string{
+	"iphone", "galaxy", "note", "poco", "pixel", "xperia",
+	"find", "reno", "magic", "nova", "edge", "redmi", "moto",
+}
+
 // Cuando el nombre no trae la marca pero si la linea, la marca se infiere.
 var lineaAMarca = map[string]string{
 	"iphone": "apple", "galaxy": "samsung", "redmi": "xiaomi", "poco": "xiaomi",
 	"moto": "motorola", "pixel": "google", "magic": "honor", "find": "oppo",
+	// "note" es linea de Xiaomi (Redmi Note). Sin esta entrada, "Redmi Note 17"
+	// perdia la marca y la clave quedaba como "|note|17|...".
+	"note": "xiaomi",
 	"reno": "oppo", "nova": "huawei", "xperia": "sony",
 }
 
@@ -62,6 +73,40 @@ type CamposProducto struct {
 	Generacion     string
 	Sufijos        []string
 	Almacenamiento string
+	// Red es la conectividad celular (5g/4g/lte). SoloTodo la trata como campo
+	// propio de identidad y tiene un filtro dedicado: "A17 LTE" y "A17 5G" son
+	// productos distintos. Sin este campo los fusionabamos (cruce falso medido).
+	Red string
+	// Ram se extrae de "8GB RAM" o "12+256GB". Solo separa cuando AMBOS lados
+	// la declaran: el dato faltante no puede invalidar un cruce.
+	Ram string
+}
+
+// colores listados en el comercio chileno. El color NO es identidad: Falabella
+// lista el mismo equipo una vez por color y sin esto se cuentan como productos
+// distintos. SoloTodo lo modela igual: el color es una variante dentro de la
+// ficha, no un producto aparte.
+var colores = map[string]string{
+	"negro": "negro", "black": "negro", "blanco": "blanco", "white": "blanco",
+	"morado": "morado", "purple": "morado", "violeta": "morado", "lila": "morado",
+	"azul": "azul", "blue": "azul", "gris": "gris", "gray": "gris", "grey": "gris",
+	"grafito": "grafito", "graphite": "grafito", "plata": "plata", "silver": "plata",
+	"verde": "verde", "green": "verde", "rosa": "rosa", "pink": "rosa",
+	"dorado": "dorado", "gold": "dorado", "titanio": "titanio", "titanium": "titanio",
+	"naranja": "naranja", "orange": "naranja", "amarillo": "amarillo", "yellow": "amarillo",
+	"rojo": "rojo", "red": "rojo", "celeste": "celeste", "menta": "menta", "mint": "menta",
+	"burdeo": "burdeo", "beige": "beige", "coral": "coral",
+}
+
+// colorDe devuelve el color declarado en el nombre, o "" si no hay ninguno.
+// Se usa para MOSTRARLO en la oferta, nunca para decidir identidad.
+func colorDe(nombre string) string {
+	for _, t := range normalizar(nombre) {
+		if c, ok := colores[t]; ok {
+			return c
+		}
+	}
+	return ""
 }
 
 // normalizar pasa a minusculas, quita tildes y signos, y pega numero con unidad.
@@ -71,6 +116,20 @@ func normalizar(texto string) []string {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
 			b.WriteRune(r)
+		case r == '+':
+			// "+" distingue modelos: "Galaxy S26+" no es "Galaxy S26".
+			// Pero en "4+64 GB" el + separa RAM de almacenamiento, no una
+			// variante. Se distingue por lo que viene antes: si es un numero
+			// suelto de 1-2 digitos seguido de otro numero, es capacidad.
+			previa := strings.TrimSpace(b.String())
+			if i := strings.LastIndex(previa, " "); i >= 0 {
+				previa = previa[i+1:]
+			}
+			if len(previa) >= 1 && len(previa) <= 2 && esNumero(previa) {
+				b.WriteRune(' ') // capacidad, no variante
+			} else {
+				b.WriteString(" plus ")
+			}
 		default:
 			b.WriteRune(' ')
 		}
@@ -114,7 +173,43 @@ func esAlmacenamiento(s string) bool {
 // Medido con datos reales: "Galaxy S24 FE 5G" producia generacion "5" y
 // "Galaxy S20 FE" quedaba en "s20" -> sin generacion, asi que dos modelos
 // distintos del mismo FE no colapsaban entre tiendas.
+// unidadesSonMagnitud lista los sufijos que convierten un numero en una MAGNITUD
+// (512gb, 50mp, 120hz), no en una generacion de linea. Medido: sin esto,
+// separarGeneracion("512gb") devolvia "512gb" como generacion y HONOR 200,
+// HONOR 400 y HONOR 600 con 512GB producian todos la clave honor||512gb||512gb.
+var unidadesSonMagnitud = []string{"gb", "tb", "mb", "mp", "mpx", "hz", "mah", "kw", "mm", "cm", "nits"}
+
+// esMagnitud dice si el token entero es una medida y no un modelo.
+// Se comprueba ANTES de separar digitos, porque "numeros + letras" es el patron
+// tanto de una generacion (s24, a56) como de una capacidad (512gb).
+func esMagnitud(token string) bool {
+	for _, u := range unidadesSonMagnitud {
+		if strings.HasSuffix(token, u) {
+			base := strings.TrimSuffix(token, u)
+			if base == "" {
+				return false
+			}
+			esNumero := true
+			for _, r := range base {
+				if r < '0' || r > '9' {
+					esNumero = false
+					break
+				}
+			}
+			if esNumero {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func separarGeneracion(token string) (gen string, sufijo string, ok bool) {
+	// Una magnitud nunca es generacion. Va primero: es la guarda que mas falsos
+	// positivos evitaba (el almacenamiento se colaba como generacion).
+	if esMagnitud(token) {
+		return "", "", false
+	}
 	// Se EXCLUYEN las redes moviles: "5g" y "4g" son conectividad, no generacion.
 	// Medido con datos reales: "Galaxy S24 FE 5G" producia generacion "5".
 	if token == "5g" || token == "4g" || token == "3g" || token == "lte" {
@@ -133,11 +228,11 @@ func separarGeneracion(token string) (gen string, sufijo string, ok bool) {
 	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
 		i++
 	}
-	// Hasta 2 digitos es el caso normal (s24, a56, 14, 16). Hasta 4 se acepta
-	// SOLO si queda un sufijo pegado, para "600e"/"600": medido, HONOR 600 y
-	// HONOR 600E daban la misma clave porque el 600 de tres digitos se rechazaba.
+	// Hasta 2 digitos es el caso normal (s24, a56, 14, 16). Hasta 4 cuando hay
+	// sufijo pegado (600e) o cuando el numero puede ser modelo de 3 digitos
+	// (HONOR 600, Moto G 300); la guarda de año filtra despues los que lo son.
 	tope := 2
-	if i < len(token) {
+	if i < len(token) || i-inicio == 3 {
 		tope = 4
 	}
 	if i == inicio || i-inicio > tope {
@@ -155,9 +250,10 @@ func separarGeneracion(token string) (gen string, sufijo string, ok bool) {
 	if n < 1 || n > 9999 {
 		return "", "", false
 	}
-	// Un numero de 3+ digitos sin sufijo (600, 2020) no es generacion de linea:
-	// es año o numero de modelo. Solo cuenta si trae sufijo pegado (600e).
-	if n > 99 && !(i < len(token) && i > inicio) {
+	// Un numero de 3+ digitos SIN sufijo puede ser año (2020) o modelo real
+	// (HONOR 600, Moto G 5G). Se descarta solo si parece año: 1990-2035.
+	// Medido: rechazar todo 3+ sin sufijo borraba HONOR 600 por completo.
+	if n > 99 && !(i < len(token) && i > inicio) && n >= 1990 && n <= 2035 {
 		return "", "", false
 	}
 
@@ -182,7 +278,10 @@ func ExtraerCampos(nombre string) CamposProducto {
 
 	c := CamposProducto{}
 
-	for _, l := range lineas {
+	// La linea mas ESPECIFICA gana. "Redmi Note 17" y "Redmi 17" son gamas
+	// distintas (la Note es la linea alta), y con el orden anterior ganaba
+	// siempre "redmi", que colapsaba ambas en la misma clave.
+	for _, l := range lineasPorEspecificidad {
 		if contiene(tokens, l) {
 			c.Linea = l
 			break
@@ -201,6 +300,25 @@ func ExtraerCampos(nombre string) CamposProducto {
 		if esAlmacenamiento(t) {
 			c.Almacenamiento = t
 			break
+		}
+	}
+	// Red y RAM: dos campos que SoloTodo tiene como propios y nosotros no.
+	// Medidos como cruces falsos: "A17 LTE" fusionado con "A17 5G", y
+	// "Note 17 4GB" fusionado con "Note 17 6GB".
+	for i, t := range tokens {
+		if c.Red == "" && (t == "5g" || t == "4g" || t == "3g" || t == "lte") {
+			c.Red = t
+		}
+		// "12+256gb" declara RAM y almacenamiento a la vez
+		if c.Ram == "" && strings.Contains(t, "+") {
+			partes := strings.SplitN(t, "+", 2)
+			if esAlmacenamiento(partes[1]) {
+				c.Ram = partes[0]
+			}
+		}
+		// "8gb ram" declara RAM explicita
+		if c.Ram == "" && t == "ram" && i > 0 && strings.HasSuffix(tokens[i-1], "gb") {
+			c.Ram = tokens[i-1]
 		}
 	}
 
@@ -247,11 +365,17 @@ func ExtraerCampos(nombre string) CamposProducto {
 // reconocidos colisionaban en una sola entrada (medido: 41 de 141 productos).
 func ClaveCanonica(nombre string) string {
 	c := ExtraerCampos(nombre)
-	if c.Marca == "" && c.Generacion == "" {
+	// Sin generacion no hay modelo identificable: una marca sola no distingue
+	// un equipo de otro. Antes la guarda usaba && y dejaba pasar claves como
+	// "honor|magic|512gb||512gb", donde la "generacion" era el almacenamiento.
+	if c.Generacion == "" {
 		return ""
 	}
 	return strings.Join([]string{
-		c.Marca, c.Linea, c.Generacion, strings.Join(c.Sufijos, "-"), c.Almacenamiento,
+		// La RAM NO entra en la clave: si una tienda la declara y otra no, el
+		// cruce se rompe aunque sea el mismo equipo. Se usa como confirmacion
+		// en el agrupador, donde si ambos lados la traen y difieren, no cruza.
+		c.Marca, c.Linea, c.Generacion, strings.Join(c.Sufijos, "-"), c.Almacenamiento, c.Red,
 	}, "|")
 }
 

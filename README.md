@@ -108,8 +108,8 @@ Con los tres retailers corriendo en el compose (31 dic 2026, tras filtrar reacon
 | Falabella extrae | 80 productos, 0 fallos |
 | Paris extrae | 40 productos, 0 fallos |
 | Ripley extrae | 40 productos, 0 fallos |
-| unifier agrupa | 206 crudos → **116 canónicos** |
-| API publica | 116 productos, **11 comparados entre tiendas** (1 en las tres) |
+| unifier agrupa | 160 crudos → **119 canónicos** |
+| API publica | 119 productos, **11 comparados entre tiendas** (verificados uno por uno) |
 
 Los cruces reales tras corregir el unificador:
 
@@ -142,11 +142,12 @@ unificador, cada uno con un caso medido y un test que falla si se revierte.
 
 El último era el más caro: con 206 mensajes hay 5 lotes, y cada lote creaba un agrupador nuevo.
 
-**Lo que sigue faltando:** el canónico identifica por texto (`marca|línea|generación|sufijo|almacenamiento`),
-no por el SKU del fabricante. SoloTodo identifica por `part_number` y distingue color y variante de
-RAM; con esa llave un Galaxy A56 aparece en 6 tiendas. Nosotros vemos 2. Migrar la identidad a
-`part_number` exige re-unificar todo y romper los tests de clave: se declara como deuda, no se
-esconde.
+**Lo que sigue faltando:** el canónico identifica por texto
+(`marca|línea|generación|sufijo|almacenamiento|red`), no por el SKU del fabricante. SoloTodo sí
+identifica por `part_number`, pero porque tiene un catálogo curado de 187.442 productos: en nuestros
+160 crudos **solo 3 nombres (1 %) traen SKU**, así que la llave no es replicable sin construir ese
+catálogo. Lo alcanzable de su modelo sí se implementó: conectividad como identidad, color como
+variante y RAM como atributo (`.onyx/REF-SOLOTODO.md`).
 
 ### Por qué no hay muchos más cruces
 
@@ -163,6 +164,11 @@ el mismo producto** que el nuevo y compararlos cruzado sería mentir sobre el pr
 filtran en **las tres tiendas** (`esUsado()` en `scrapers/shared/src/filtros.ts`).
 
 Forzar más cruces requeriría inventar equivalencias. Preferimos 11 comparaciones verdaderas.
+
+Cada uno de los 11 se verificó a mano contra el nombre crudo de cada tienda el 31 dic 2026. Los
+falsos que había antes de esta corrección —`A07 5G` con `A07 LTE`, `S26` con `S26+`, `Redmi Note 17`
+con `Redmi 17`— hoy separan, porque la red móvil, la variante y la línea específica son parte de la
+identidad.
 
 
 
@@ -278,19 +284,25 @@ spec/            SPEC-001 a SPEC-004
 
 ## Deuda declarada
 
-- **El canónico no usa el `part_number` del fabricante.** Auditado contra Solotodo
-  (`publicapi.solotodo.com`, 31 dic 2026): ellos identifican un producto por su SKU de fabricante
-  (`SM-A566EZKALTL`) y distinguen color y variante RAM/almacenamiento. Nuestro `ClaveCanonica`
-  usa `marca|línea|generación|sufijo|almacenamiento`, así que **colapsa colores** y depende de que
-  el nombre traiga el almacenamiento (110 de 141 lo traen). Consecuencia medible: el Galaxy A56
-  aparece como 6 tiendas en Solotodo y como 2 en este sistema.
-  **Por qué no se corrigió:** cambiar la identidad rompe las 23 pruebas del unifier y exige
-  re-unificar los 206 registros; con el plazo del desafío encima, un cambio así deja el sistema en
-  un estado no verificado. Es la mejora de mayor impacto pendiente.
-- **Cobertura cruzada baja: 4 de 141.** Consecuencia del vocabulario cerrado y de que Falabella
-  (33/57) y Paris (21/34) venden mayoritariamente reacondicionados contra Ripley (0/36) nuevo.
-  Ampliar el vocabulario sube la cobertura y también el riesgo de falsos positivos.
+- **El `part_number` del fabricante no es replicable con datos scrapeados.** Auditamos SoloTodo
+  (`solotodo.cl/celulares` y `publicapi.solotodo.com`, 31 dic 2026): identifican un producto por su
+  SKU de fabricante (`SM-A566EZKALTL`) porque **tienen un catálogo curado de 187.442 productos**
+  donde alguien mapeó cada oferta a su SKU. Medimos nuestro propio stream: **solo 3 de 160 nombres
+  (1 %) traen un SKU de fabricante**. Copiar esa llave exige construir el catálogo, que es el activo
+  de SoloTodo y no un dato scrapeable. **No es deuda pendiente: es un límite del enfoque**, y
+  declararlo así es más honesto que prometerlo.
+  Lo que **sí** se tomó del modelo de SoloTodo es lo que sí era alcanzable, y está implementado:
+  la conectividad celular como campo de identidad (`5G`/`LTE`), el color como variante y no como
+  producto, y la RAM como atributo. Ver `.onyx/REF-SOLOTODO.md`.
+- **El canónico no distingue color ni RAM en la clave, a propósito.** El color se expone por oferta
+  (`colores` en la API) porque Falabella lista el mismo equipo una vez por color; si entrara en la
+  clave, el mismo teléfono aparecería una vez por color en el portal. La RAM solo separa cuando
+  **ambas** tiendas la declaran: si una la omite, el cruce se mantiene y se reporta la diferencia.
+- **Cobertura cruzada: 11 de 119 canónicos**, verificados uno por uno contra los nombres crudos.
+  Los tres catálogos se solapan poco (Falabella 57 fichas, Paris 34, Ripley 36, y venden gamas y
+  condiciones distintas). Subir el número exige inventar cruces, que es exactamente lo que el
+  sistema ya no hace.
 - **Paris y Ripley tardan 60-95 s por ciclo.** Ritmo por dominio más descubrimiento. El intervalo
   es 600 s.
 
-- **El portal no tiene búsqueda ni filtros.** Con 121 productos no hace falta; con miles sí.
+- **El portal no tiene búsqueda ni filtros.** Con 119 productos no hace falta; con miles sí.

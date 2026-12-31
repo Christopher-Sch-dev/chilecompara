@@ -55,11 +55,20 @@ func (a *Agrupador) Agregar(c Crudo) bool {
 		a.grupos[clave] = g
 	}
 
-	if g.vistos[c.Retailer] {
-		return true // ya hay oferta de esta tienda para este producto
+	// La dedup es por (retailer + URL), no por retailer. Medido: Falabella
+	// lista el mismo equipo una vez por color, cada uno con su URL. Deduplicar
+	// solo por retailer descartaba los otros colores y con ellos sus precios.
+	idOferta := c.Retailer + "|" + c.URL
+	if g.vistos[idOferta] {
+		return true // esta oferta concreta ya esta
 	}
-	g.vistos[c.Retailer] = true
-	g.Ofertas = append(g.Ofertas, Oferta{Retailer: c.Retailer, Precio: c.Precio, URL: c.URL})
+	g.vistos[idOferta] = true
+	g.Ofertas = append(g.Ofertas, Oferta{
+		Retailer: c.Retailer,
+		Precio:   c.Precio,
+		URL:      c.URL,
+		Color:    colorDe(c.Nombre),
+	})
 	return true
 }
 
@@ -136,23 +145,42 @@ func publicarCanonicos(ctx context.Context, rdb *redis.Client, lista []Canonico)
 }
 
 // fusionar une las ofertas de dos versiones del mismo canonico sin duplicar
-// tienda. Las ofertas nuevas ganan: son las que se acaban de leer del sitio.
+// oferta concreta. Las nuevas ganan: son las que se acaban de leer del sitio.
+//
+// La clave es (retailer + url), NO solo retailer. Medido: Falabella lista el
+// mismo equipo una vez por color, con URL distinta; indexando solo por
+// retailer las cuatro ofertas se pisaban y quedaba una sola, perdiendo la
+// mitad del catalogo en silencio.
 func fusionar(viejo, nuevo Canonico) Canonico {
-	porTienda := map[string]Oferta{}
+	porOferta := map[string]Oferta{}
 	for _, o := range viejo.Ofertas {
-		porTienda[o.Retailer] = o
+		porOferta[o.Retailer+"|"+o.URL] = o
 	}
 	for _, o := range nuevo.Ofertas {
-		porTienda[o.Retailer] = o
+		porOferta[o.Retailer+"|"+o.URL] = o
 	}
 
-	ofertas := make([]Oferta, 0, len(porTienda))
-	for _, o := range porTienda {
+	ofertas := make([]Oferta, 0, len(porOferta))
+	for _, o := range porOferta {
 		ofertas = append(ofertas, o)
 	}
-	sort.Slice(ofertas, func(i, j int) bool { return ofertas[i].Precio < ofertas[j].Precio })
+	sort.Slice(ofertas, func(i, j int) bool {
+		if ofertas[i].Precio != ofertas[j].Precio {
+			return ofertas[i].Precio < ofertas[j].Precio
+		}
+		return ofertas[i].URL < ofertas[j].URL
+	})
+
+	// El nombre visible no puede depender de que tienda llego ultima: se
+	// conserva el mas descriptivo (mas largo), con desempate alfabetico para
+	// que dos corridas den el mismo titulo.
+	if nuevo.Nombre == "" || (viejo.Nombre != "" && len(viejo.Nombre) > len(nuevo.Nombre)) {
+		nuevo.Nombre = viejo.Nombre
+	}
 
 	nuevo.Ofertas = ofertas
-	nuevo.MasBarato = ofertas[0].Precio
+	if len(ofertas) > 0 {
+		nuevo.MasBarato = ofertas[0].Precio
+	}
 	return nuevo
 }
