@@ -1,0 +1,217 @@
+# ChileCompara
+
+Comparador de precios de smartphones que extrae datos **en vivo** de Falabella, Paris y Ripley,
+unifica el mismo modelo entre las tres tiendas y lo publica en un portal. Todo corre con
+`docker compose up`.
+
+Los datos son reales: no hay fixtures, mocks ni catálogos de ejemplo.
+
+## Arranque
+
+```bash
+cd deploy
+docker compose up -d
+```
+
+| Servicio | URL | Qué hace |
+|---|---|---|
+| portal | http://localhost:3000 | Interfaz del comparador |
+| api | http://localhost:8080/api/products | Productos unificados en JSON |
+| redis | localhost:6380 | Único storage, con persistencia AOF |
+
+El primer ciclo de extracción tarda entre 1 y 2 minutos (Paris y Ripley recorren sitemaps).
+El portal se puede abrir de inmediato: la API responde vacío hasta que llega el primer lote.
+
+## Arquitectura
+
+```mermaid
+flowchart LR
+    subgraph retailers[Retailers en vivo]
+        F[Falabella]
+        P[Paris]
+        R[Ripley]
+    end
+
+    subgraph scrapers[Scrapers · TypeScript]
+        SF[falabella]
+        SP[paris]
+        SR[ripley]
+    end
+
+    F --> SF
+    P --> SP
+    R --> SR
+
+    SF -->|XADD| S[(productos:crudo)]
+    SP -->|XADD| S
+    SR -->|XADD| S
+
+    S -->|consumer group| U[unifier · Go]
+    U -->|HSET| H[(hash canonicos)]
+    U -->|XADD| C[(productos:canonicos)]
+
+    H --> A[api · Go]
+    A --> W[portal · Vite + nginx]
+    W --> USER([usuario])
+```
+
+### Por qué un contenedor por retailer
+
+Cada scraper tiene su propio contenedor, su propio ritmo y su propio fallo. Si Ripley bloquea,
+Falabella sigue publicando. Un scraper monolítico convierte el bloqueo de un sitio en una caída
+del comparador completo.
+
+### Por qué Redis Streams y no colas
+
+El enunciado exige un storage único con persistencia. Streams da además consumer groups: el
+unifier confirma (`XACK`) **después** de publicar, así que si cae a mitad de un lote, las
+entradas se reprocesan. Con una cola simple el mensaje se perdería.
+
+## Unificación: el corazón del problema
+
+El mismo teléfono se llama distinto en cada tienda:
+
+```
+Falabella   IPhone 16 Pro 128GB Negro Reacondicionado eSIM
+Paris       Celular iPhone 16 Pro 128GB - Azul
+Ripley      SMARTPHONE APPLE IPHONE 16 PRO 128GB
+```
+
+La unificación es de **lista blanca**: se extraen cinco campos que identifican el modelo
+(marca, línea, generación, sufijo, almacenamiento) y **todo lo demás se descarta por
+construcción**. Una lista negra de palabras que varían nunca está completa: Paris parte "6.1"
+en "6" y "1" en su slug, y siempre aparece un caso nuevo.
+
+```
+clave = sha256(marca|línea|generación|sufijo|almacenamiento)[:16]
+```
+
+Ejemplos reales del sistema corriendo:
+
+| Nombre en la tienda | Clave canónica |
+|---|---|
+| `Galaxy A56 5G 12+256GB` (Falabella) | `samsung\|galaxy\|56\|\|256gb` |
+| `Samsung Galaxy A56 5G 256GB` (Paris) | `samsung\|galaxy\|56\|\|256gb` |
+| `SMARTPHONE XIAOMI REDMI A7 PRO 64GB 4GB` (Ripley) | `xiaomi\|redmi\|7\|pro\|64gb` |
+
+Cuando los cinco campos no alcanzan para identificar el modelo, el producto **no se inventa**:
+se descarta. Un falso positivo (dos teléfonos distintos unidos) es peor que un falso negativo
+(un producto que no se compara), porque el usuario tomaría una decisión de compra con un dato
+equivocado.
+
+## Resultado medido
+
+Con los tres retailers corriendo en el compose:
+
+| Etapa | Medido |
+|---|---|
+| Falabella extrae | 80 productos, 0 fallos |
+| Paris extrae | 40 productos, 0 fallos |
+| Ripley extrae | 40 productos, 0 fallos |
+| unifier agrupa | 160 crudos → **121 canónicos** |
+| API publica | 121 productos, **4 comparados entre tiendas** |
+
+Los cuatro cruces reales:
+
+| Producto | Falabella | Paris | Ripley | Diferencia |
+|---|---|---|---|---|
+| Galaxy A56 5G 12+256GB | **$529.990** | $569.990 | — | $40.000 |
+| Galaxy S22 128GB | **$284.990** | $499.990 | — | $215.000 |
+| Xiaomi 14T 512GB | **$599.990** | — | $969.990 | $370.000 |
+| Galaxy A36 128GB | — | $419.990 | **$299.990** | $120.000 |
+
+## Decisiones técnicas y sus consecuencias
+
+### Cloudflare bloquea por versión de curl, no por IP
+
+Ripley devolvía 403 desde el contenedor y 200 desde el host. No era la IP, ni las cabeceras, ni
+ALPN, ni la versión de TLS: era el binario.
+
+| Cliente | Código |
+|---|---|
+| `curl 8.14.1` (Debian 13, la que trae la imagen de pnpm) | **403** |
+| `curl 8.23` (host) y `8.24` (Alpine) | 200 |
+
+Cloudflare puntúa bots y expone `cf.bot_management.ja3_hash` y `ja4`; el score cambia con la
+huella del cliente. Los scrapers usan Alpine con curl 8.24. `fetch` de Node también cae en el
+bloqueo, por eso el cliente HTTP es `curl` vía `spawn`.
+
+### Descubrimiento perezoso en sitemaps
+
+El índice de Ripley tiene 26 sub-sitemaps y 1,2 millones de URLs para 273 celulares. Recorrer
+todo antes de leer una ficha costaba 45 s. Un generador que emite URLs bajo demanda y corta al
+llegar al límite bajó el ciclo a **7,9 s** (límite 2) y prioriza el catálogo propio sobre el
+marketplace.
+
+### `shared` se compila a JavaScript
+
+Node no puede stripear tipos bajo `node_modules`
+(`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`), y `pnpm deploy --prod` no copia paquetes del
+workspace que no estén declarados como dependencia. En el host funcionaba por el symlink; en el
+contenedor moría con `MODULE_NOT_FOUND`. Se declara `workspace:*` y se compila a `dist/` en el
+build.
+
+### Idempotencia
+
+```bash
+docker compose up -d   # segunda vez: "Running", no recrea
+docker compose down    # el volumen nombrado sobrevive
+docker compose up -d   # los datos de Redis siguen ahí
+```
+
+Probado: `SET` en Redis → `down` → `up` → el valor sigue. La deduplicación por
+`sha256(retailer|url)` evita republicar lo ya visto en cada ciclo.
+
+## Bugs que el sistema real expuso
+
+Los tests en verde no probaban lo que parecía. Cuatro fallos que solo aparecieron ejecutando:
+
+1. **El comparador no comparaba.** 74 canónicos y **cero** cruces entre tiendas. `separarGeneracion`
+   tomaba "5G" como generación y exigía dígito inicial, así que `s24` no se partía. `S20 FE` y
+   `S24 FE` producían la misma clave. El test de "los positivos colapsan" pasaba en verde con el
+   bug puesto: faltaba el par **negativo** (dos modelos que difieren solo en la generación).
+
+2. **La API leía una clave que nadie escribía.** Hacía `GET productos:canonicos`; el unifier
+   escribe en el hash `canonicos`. Devolvía `[]` siempre, y el contrato "no cambiaba" solo porque
+   nunca tuvo datos.
+
+3. **`XADD MAXLEN ~ 5` no recorta.** Con umbral chico, el modo aproximado dejó 12 entradas. Se usa
+   `=` (exacto).
+
+4. **El tope del stream es inalcanzable.** La dedup limita a ~120 entradas por ciclo, así que
+   `MAXLEN 5000` nunca actúa. Un tope que no se puede alcanzar se lee como protección y no lo es.
+   Se mantiene porque acota el peor caso si la dedup falla, pero está declarado, no escondido.
+
+## Tests
+
+```bash
+pnpm -C scrapers/shared test    # 95 tests · extracción, filtros, canonicalización, streams
+cd unifier && go test ./...     # 23 tests · unificación, agrupación, generación
+```
+
+Los tests que importan son los pares: `iPhone 16e` y `iPhone 16` **no** se unen; `S20 FE` y
+`S24 FE` **no** se unen; `Galaxy A56 12+256GB` de dos tiendas **sí** se unen.
+
+## Estructura
+
+```
+scrapers/
+  shared/        cliente HTTP, extractores (JSON-LD, Paris), filtros, streams, canónico
+  falabella/     listado por búsqueda → JSON-LD
+  paris/         sitemap → ficha HTML
+  ripley/        sitemap perezoso → ficha JSON-LD
+unifier/         consumer group, agrupación canónica, publicación
+api/             lectura del hash canónico, contrato JSON público
+portal/          Vite + nginx, tabla de precios
+deploy/          docker-compose.yml
+spec/            SPEC-001 a SPEC-004
+```
+
+## Deuda declarada
+
+- **Cobertura cruzada baja: 4 de 121.** Consecuencia del vocabulario cerrado. Los reacondicionados
+  y los nombres con texto libre quedan fuera por diseño. Ampliar el vocabulario sube la cobertura
+  y también el riesgo de falsos positivos.
+- **Paris y Ripley tardan 60-95 s por ciclo.** Ritmo por dominio más descubrimiento. El intervalo
+  es 600 s.
+- **El portal no tiene búsqueda ni filtros.** Con 121 productos no hace falta; con miles sí.
