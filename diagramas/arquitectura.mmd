@@ -1,0 +1,39 @@
+```mermaid
+flowchart LR
+    classDef borde stroke:#3ddc97,stroke-width:2px
+    classDef dato stroke:#f5c451,stroke-width:2px
+    classDef store stroke:#9b7fb5,stroke-width:2px
+
+    subgraph SITIOS["Sitios publicos"]
+        F["Falabella"]
+        P["Paris"]
+        R["Ripley"]
+    end
+
+    subgraph SCRAPERS["Contenedor por retailer · TypeScript"]
+        SF["scraper falabella<br/>curl listado + Chromium ficha"]
+        SP["scraper paris<br/>curl + JSON-LD"]
+        SR["scraper ripley<br/>curl + sitemap"]
+    end
+
+    ST[("Redis Stream<br/>productos:crudo")]:::store
+    UN["unifier · Go<br/>clave canonica<br/>marca|linea|gen|sufijo|almac"]:::borde
+    CA[("Redis Hash<br/>canonicos")]:::store
+    API["API · Go<br/>/api/products"]:::borde
+    WEB["portal · Vite + nginx<br/>121 productos unificados"]:::borde
+
+    F --> SF
+    P --> SP
+    R --> SR
+
+    SF -- XADD --> ST
+    SP -- XADD --> ST
+    SR -- XADD --> ST
+
+    ST -- consumer group --> UN
+    UN -- HSET --> CA
+    CA -- HGETALL --> API
+    API -- proxy /api --> WEB
+
+    class ST,CA dato
+```

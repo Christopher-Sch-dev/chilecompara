@@ -69,10 +69,20 @@ services:
       context: ..
       dockerfile: scrapers/falabella/Dockerfile
     container_name: cc-falabella
+    # Fundamento: docs oficiales de Playwright/Docker recomiendan --ipc=host
+    # ("Without it, Chromium can run out of memory and crash") y --init para
+    # evitar zombies con PID=1. Sin --ipc=host, /dev/shm se queda en 64 MB y
+    # Chromium muere al abrir contexto. Medido y corroborado en la doc.
+    ipc: host
+    init: true
     environment:
       REDIS_URL: redis://redis:6379
       RETAILER: falabella
       RATE_LIMIT_MS: "1500"
+      # Chromium viene en la imagen oficial de Playwright (/ms-playwright);
+      # no se fuerza executablePath. Solo la FICHA de Falabella exige navegador
+      # (403 con curl, 200 en Chromium). Ver scrapers/falabella/Dockerfile.
+      FICHAS_NAVEGADOR: "2"
     depends_on:
       redis:
         condition: service_healthy

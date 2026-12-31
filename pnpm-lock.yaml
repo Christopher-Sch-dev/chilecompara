@@ -25,6 +25,9 @@ importers:
       '@chilecompara/shared':
         specifier: workspace:*
         version: link:../shared
+      playwright:
+        specifier: 1.65.2
+        version: 1.65.2
       redis:
         specifier: ^5.10.1
         version: 5.12.5

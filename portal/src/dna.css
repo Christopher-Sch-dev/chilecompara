@@ -1,0 +1,64 @@
+/* rol: tokens de diseno extraidos de Vecthor Labs (la pagina del desafio).
+ *
+ * PROCEDENCIA — no inventado: medido con getComputedStyle sobre
+ * https://vecthorlabs.com/es/trabaja-con-nosotros el 31 dic 2026.
+ *   body          bg rgb(10,10,11)  color rgb(246,246,246)
+ *   h1            40.575px / 600 / line-height 44.6px / tracking -0.6px
+ *   label (p)     12px mono / tracking 2.16px / color rgb(113,113,122)
+ *   boton         14px / 600 / radio 999px / bg blanco
+ *   fuentes       Inter + Fira Code
+ *
+ * Lectura del estilo: oscuro, PLANO, sin sombras. La jerarquia se construye
+ * con tamano y color, no con elevacion. Las cards usan borde sutil, no sombra.
+ *
+ * Para re-extraer el DNA cuando cambie la referencia: reemplazar solo este
+ * bloque. Nada mas en el portal tiene colores hardcodeados. */
+
+:root {
+  /* superficies */
+  --fondo: #0a0a0b;
+  --superficie: #121214;
+  --superficie-alta: #17171a;
+  --borde: #26262b;
+  --borde-suave: #1d1d21;
+
+  /* texto */
+  --texto: #f6f6f6;
+  --apagado: #71717a;
+  --tenue: #52525b;
+
+  /* acentos: verde para "conviene", ambar para diferencia, rojo para error.
+     El verde de Vecthor no aparece en la pagina del desafio, asi que se toma
+     un verde legible sobre #0a0a0b y se declara como decision propia. */
+  --acento: #3ddc97;
+  --acento-tenue: rgb(61 220 151 / 0.12);
+  --ambar: #f5c451;
+  --error: #f87171;
+
+  /* tipografia */
+  --fuente-ui: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --fuente-mono: 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* escala: el h1 de la referencia es 40px con tracking negativo */
+  --t-h1: clamp(1.9rem, 4vw, 2.55rem);
+  --t-h2: 1.35rem;
+  --t-cuerpo: 0.95rem;
+  --t-chico: 0.82rem;
+  --t-label: 0.7rem;
+
+  /* radios: el boton de la referencia es pill; las cards son suaves */
+  --radio-pill: 999px;
+  --radio-card: 14px;
+  --radio-chip: 8px;
+
+  /* espaciado: ritmo de 4px */
+  --e1: 0.25rem;
+  --e2: 0.5rem;
+  --e3: 0.75rem;
+  --e4: 1rem;
+  --e5: 1.5rem;
+  --e6: 2rem;
+  --e7: 3rem;
+
+  --ancho: 1180px;
+}
