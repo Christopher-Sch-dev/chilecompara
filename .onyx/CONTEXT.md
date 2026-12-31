@@ -432,14 +432,22 @@ La regla pasó a `esUsado()` compartida y se aplica en las tres.
 
 **Test:** `filtros-condicion.test.ts` (4 casos).
 
-### D-015 — Los precios no se congelan (31 dic 2026)
+### D-015 — Los precios no se congelan (31 dic 2026, corregido el mismo día)
 
 La dedup usaba `sha256(retailer|url)`. Si el precio cambiaba, el producto se
 marcaba duplicado y **no se volvía a publicar**: el precio quedaba congelado
-desde el primer scrape. Ahora la huella incluye el precio.
+desde el primer scrape.
 
-**Nota honesta:** un cambio de precio republica; el historial completo de
-precios no se guarda (fuera del alcance del desafío y declarado en el README).
+**Primer intento (insuficiente):** meter el precio dentro de la huella. Republica
+cuando el precio cambia, pero deja un borde real: la secuencia 500000 → 450000 →
+500000 choca en el tercer paso con la huella del primero, y el portal se queda
+mostrando 450000.
+
+**Fix definitivo:** la huella vuelve a ser `sha256(retailer|url)` y el precio se
+compara contra el último publicado, guardado en `productos:ultimo_precio`.
+Medido contra Redis real: 500→450→500 publica **3 veces**; el mismo precio 3
+veces publica **1**. El historial completo de precios sigue fuera de alcance y
+declarado en el README.
 
 ### D-016 — La salud se comprueba, no se declara (31 dic 2026)
 
@@ -450,3 +458,72 @@ La API devolvía `200 []` cuando Redis estaba caído, indistinguible de «no hay
 productos». Ahora devuelve **503**. Verificado deteniendo redis: responde 503.
 
 `cheapest` viaja como número, no como string.
+
+### D-017 — El almacenamiento no es una generación (31 dic 2026)
+
+`separarGeneracion("512gb")` devolvía `"512gb"` como generación, así que
+**HONOR 200, HONOR 400 y HONOR 600 con 512GB producían la misma clave**
+`honor||512gb||512gb`. Tres teléfonos distintos, un solo producto.
+
+Se rechazan las magnitudes (`gb`, `tb`, `mp`, `hz`, `mah`…) antes de separar
+dígitos, porque "números + letras" es el patrón tanto de una generación (`s24`)
+como de una capacidad (`512gb`).
+
+Un número de 3 dígitos sin sufijo **sí** puede ser modelo (`HONOR 600`): solo se
+descarta si parece año (1990-2035). Rechazar todo 3+ sin sufijo borraba el
+HONOR 600 del catálogo.
+
+**Test:** `magnitud_test.go`. Mutación verificada: quitar la guarda rompe el test.
+
+### D-018 — La red móvil es identidad (31 dic 2026)
+
+`Galaxy A07 5G` y `Galaxy A07 LTE` se fusionaban, igual que `A17 LTE` con
+`A17 5G`. Son equipos distintos y el precio no es comparable.
+
+SoloTodo trata la conectividad como campo propio y le dedica un filtro
+("Conectividad celular: 5G / 4G"), lo que confirma que la distinción es real.
+Ahora `Red` es parte de la clave canónica.
+
+**Consecuencia:** cuando una tienda declara red y otra no, **no cruzan**. Es
+preferible perder un cruce que afirmar una equivalencia sin evidencia.
+
+### D-019 — El color no es identidad, es variante (31 dic 2026)
+
+Falabella lista el mismo equipo **una vez por color** (hasta 4 veces). La dedup
+del agrupador era por retailer, así que las otras ofertas se descartaban en
+silencio; y el color quedaba fuera de la clave, que era lo correcto.
+
+Ahora: la dedup es por `(retailer + url)`, el color **no** entra en la clave, y
+se expone por oferta (`colores` en la API, visibles en el portal). SoloTodo
+modela igual: el color es una lista de variantes dentro de la ficha.
+
+**Test:** `agregar_test.go` recorre el camino real (`Agregar` → `Resultado`).
+Mutación verificada: deduplicar por retailer pierde 3 de 4 colores.
+
+### D-020 — `Redmi Note` no es `Redmi` (31 dic 2026)
+
+El cruce `xiaomi|redmi|17|` unía "Redmi Note 17" (Falabella y Ripley) con
+"Redmi 17" (Paris). Son gamas distintas.
+
+Ganaba `redmi` porque era la primera línea de la lista. Ahora gana la línea más
+**específica** (`note` antes que `redmi`), y `note` infiere marca xiaomi.
+
+**Test:** `note_test.go`. Mutación verificada.
+
+### D-021 — Un retailer puede tener varias ofertas del mismo modelo (31 dic 2026)
+
+`aProducto` en la API volcaba las ofertas en `precios[retailer]`, así que cuatro
+colores del mismo equipo colapsaban en un mapa de una entrada. Ahora conserva la
+más barata por tienda y expone `colores` con las variantes y `ofertas` con el
+conteo.
+
+### D-022 — El `part_number` no es replicable (31 dic 2026)
+
+SoloTodo identifica por SKU de fabricante porque tiene **un catálogo curado de
+187.442 productos**. Medimos nuestros 160 crudos: **solo 3 nombres (1 %) traen un
+SKU**. Copiar la llave exige construir el catálogo, que es su activo y no un dato
+scrapeable.
+
+**No es deuda pendiente: es un límite del enfoque.** Lo que sí era alcanzable de
+su modelo —conectividad, color como variante, RAM como atributo— está
+implementado. Ver `REF-SOLOTODO.md`.
