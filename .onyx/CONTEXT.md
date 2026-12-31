@@ -527,3 +527,25 @@ scrapeable.
 **No es deuda pendiente: es un límite del enfoque.** Lo que sí era alcanzable de
 su modelo —conectividad, color como variante, RAM como atributo— está
 implementado. Ver `REF-SOLOTODO.md`.
+
+### D-023 — Cierre: ~15 minutos posterior al plazo (31 dic 2026)
+
+El desafío se entregó con **4 cruces**. Se dedicaron ~15 minutos adicionales dentro de la misma
+sesión para corregir defectos de identidad que el propio sistema introducía. Resultado: **4 → 11
+cruces**, todos verificados uno por uno contra el nombre crudo de cada tienda.
+
+Corregido en ese lapso: magnitud vs generación (D-017), red como identidad (D-018), color como
+variante (D-019), `Redmi Note` vs `Redmi` (D-020), varias ofertas por retailer (D-021), precios sin
+congelar (D-015 corregido).
+
+**Deuda que queda abierta, declarada y NO resuelta:**
+1. Las descripciones del mismo teléfono difieren entre tiendas (`S26+` vs `S26 Plus`, RAM presente en
+   una y ausente en otra, color en título vs atributo). No hay garantía de cubrir todo el vocabulario.
+2. La separación de variantes sigue siendo heurística: funciona con los datos medidos, no está
+   probada contra catálogos futuros.
+3. Las APIs de las tiendas no se auditaron de forma exhaustiva. Falabella exige navegador por
+   Cloudflare; no se verificó si existe un endpoint estructurado más estable.
+4. La comparación es verídica para los 11 casos medidos, no para todo el catálogo.
+
+**Conclusión:** lo que falta es cobertura, no veracidad. Una auditoría más exhaustiva de las APIs y
+del vocabulario de cada tienda es el siguiente paso pendiente.
