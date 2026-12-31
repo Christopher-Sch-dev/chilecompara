@@ -10,6 +10,8 @@
 
 body {
   margin: 0;
+  /* ninguna card puede empujar scroll horizontal: medido y corregido */
+  overflow-x: hidden;
   padding: var(--e6) var(--e4) var(--e7);
   background: var(--fondo);
   color: var(--texto);
@@ -207,13 +209,29 @@ main,
 
 .precio {
   display: grid;
-  grid-template-columns: 1fr auto auto;
+  /* minmax(0,1fr) y no 1fr: sin el 0 el contenido minimo del chip empuja la
+     fila y desborda la card (scroll horizontal medido en 1280px). */
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'tienda monto' 'chip chip';
   align-items: center;
-  gap: var(--e2);
+  gap: var(--e1) var(--e2);
   padding: var(--e2) var(--e3);
   border-radius: var(--radio-chip);
   background: rgb(255 255 255 / 0.015);
   font-size: var(--t-chico);
+}
+
+.precio .tienda {
+  grid-area: tienda;
+}
+
+.precio .monto {
+  grid-area: monto;
+}
+
+.precio .chip {
+  grid-area: chip;
+  justify-self: start;
 }
 
 .precio.barato {
