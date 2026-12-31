@@ -11,6 +11,7 @@
     "start": "tsx src/main.ts"
   },
   "dependencies": {
+    "@chilecompara/shared": "workspace:*",
     "redis": "^5.10.1"
   },
   "devDependencies": {
