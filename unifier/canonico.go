@@ -37,10 +37,21 @@ var lineas = []string{
 	"note", "edge", "find", "reno", "magic", "nova", "xperia",
 }
 
+// lineasPorEspecificidad ordena por especificidad: cuando un nombre trae dos
+// lineas ("Redmi Note 17"), gana la que distingue mejor el producto. "note"
+// antes que "redmi" porque Redmi Note y Redmi son gamas distintas.
+var lineasPorEspecificidad = []string{
+	"iphone", "galaxy", "note", "poco", "pixel", "xperia",
+	"find", "reno", "magic", "nova", "edge", "redmi", "moto",
+}
+
 // Cuando el nombre no trae la marca pero si la linea, la marca se infiere.
 var lineaAMarca = map[string]string{
 	"iphone": "apple", "galaxy": "samsung", "redmi": "xiaomi", "poco": "xiaomi",
 	"moto": "motorola", "pixel": "google", "magic": "honor", "find": "oppo",
+	// "note" es linea de Xiaomi (Redmi Note). Sin esta entrada, "Redmi Note 17"
+	// perdia la marca y la clave quedaba como "|note|17|...".
+	"note": "xiaomi",
 	"reno": "oppo", "nova": "huawei", "xperia": "sony",
 }
 
@@ -267,7 +278,10 @@ func ExtraerCampos(nombre string) CamposProducto {
 
 	c := CamposProducto{}
 
-	for _, l := range lineas {
+	// La linea mas ESPECIFICA gana. "Redmi Note 17" y "Redmi 17" son gamas
+	// distintas (la Note es la linea alta), y con el orden anterior ganaba
+	// siempre "redmi", que colapsaba ambas en la misma clave.
+	for _, l := range lineasPorEspecificidad {
 		if contiene(tokens, l) {
 			c.Linea = l
 			break
