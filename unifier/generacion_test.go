@@ -28,13 +28,25 @@ func TestGeneracionNoEsLaRedMovil(t *testing.T) {
 	}
 }
 
-func TestElMismoModeloColapsaConYNsinRed(t *testing.T) {
-	// un retailer escribe "5G" y otro no: tiene que ser el MISMO producto
-	a := ClaveCanonica("Samsung Galaxy S24 FE 5G 256GB")
-	b := ClaveCanonica("Samsung Galaxy S24 FE 256GB")
+func TestRedEsParteDeLaIdentidad(t *testing.T) {
+	// SoloTodo trata la conectividad celular como campo propio de identidad y
+	// le dedica un filtro ("Conectividad celular: 5G / 4G"). Medido: "A17 LTE"
+	// y "A17 5G" se fusionaban, y son equipos distintos.
+	a := ClaveCanonica("Samsung Galaxy A17 5G 256GB")
+	b := ClaveCanonica("Samsung Galaxy A17 LTE 256GB")
+
+	if a == b {
+		t.Fatalf("5G y LTE son productos distintos y dieron la misma clave: %q", a)
+	}
+}
+
+func TestMismaRedColapsa(t *testing.T) {
+	// si ambos declaran la misma red, tiene que cruzar
+	a := ClaveCanonica("Samsung Galaxy A17 5G 256GB")
+	b := ClaveCanonica("SMARTPHONE SAMSUNG GALAXY A17 5G 256GB")
 
 	if a != b {
-		t.Fatalf("el mismo modelo dio claves distintas:\n  %q\n  %q", a, b)
+		t.Fatalf("el mismo modelo con la misma red dio claves distintas:\n  %q\n  %q", a, b)
 	}
 }
 
