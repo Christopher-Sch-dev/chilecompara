@@ -11,13 +11,11 @@
     "start": "tsx src/main.ts"
   },
   "dependencies": {
-    "redis": "^5.10.1",
-    "undici": "^7.16.0"
+    "redis": "^5.10.1"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
     "vitest": "^5.1.2",
-    "@vitest/coverage-v8": "^5.1.2",
     "fast-check": "^4.5.0",
     "@stryker-mutator/core": "^10.3.0",
     "@stryker-mutator/vitest-runner": "^10.3.0",

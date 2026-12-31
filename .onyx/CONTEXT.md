@@ -157,6 +157,66 @@ El enunciado no lo pide, pero dice *«levantado completo con un solo comando»*.
 
 ---
 
+## FASE 1 — COMPLETA Y VERIFICADA (31 dic 2026)
+
+Los 7 contenedores levantan **`healthy`** con un solo `docker compose up -d`, medido:
+
+```
+cc-api        running  Up (healthy)
+cc-falabella  running  Up (healthy)
+cc-paris      running  Up (healthy)
+cc-portal     running  Up (healthy)
+cc-redis      running  Up (healthy)
+cc-ripley     running  Up (healthy)
+cc-unifier    running  Up (healthy)
+```
+
+### D-009 — Contexto de build en la raíz + `pnpm deploy`
+
+**Problema real:** `context: ../scrapers` **no incluía** `pnpm-workspace.yaml` ni `pnpm-lock.yaml`, que viven en la raíz del repo. El build fallaba con `failed to compute cache key: "/pnpm-workspace.yaml": not found`.
+
+**Decisión:** contexto de build = **raíz del repo** para los 6 servicios con Dockerfile. `.dockerignore` en la raíz del contexto (donde Docker lo exige, no en el subdirectorio).
+
+**Patrón oficial para monorepos pnpm** (doc `pnpm.io/docker`): `pnpm deploy --filter <pkg> --prod --legacy /out` copia solo lo que ese paquete necesita, en vez de arrastrar el workspace entero. Cada scraper se despliega aislado.
+
+### D-010 — Imagen base por scraper
+
+| Scraper | Base | Por qué |
+|---|---|---|
+| `ripley`, `falabella`, `portal` | `ghcr.io/pnpm/pnpm:12` + `pnpm runtime set node 26` | Node sin estar atado a la imagen base |
+| `paris` | `mcr.microsoft.com/playwright:v1.65.2-noble` | Chromium **no corre en Alpine**; la imagen oficial ya trae las libs de sistema |
+
+**`v1.65.3-noble` NO existe como imagen** (medido contra `mcr.microsoft.com/v2/playwright/tags/list`). El paquete npm sí tiene 1.65.3, pero la imagen se quedó en **v1.65.2**. Por eso `scrapers/paris/package.json` fija `playwright: "1.65.2"` exacto: si el paquete y la imagen no coinciden, Playwright busca un Chromium que no está.
+
+### D-011 — Tres bugs que solo aparecieron ejecutando
+
+1. **`.unref()` en el `setInterval`** → el proceso moría al vaciar el event loop y Docker lo reiniciaba en bucle (`Restarting (0)`). Un servicio debe quedarse vivo: sin `.unref()`.
+2. **`localhost` en los healthchecks** → resuelve a IPv6 (`::1`) pero nginx escucha solo IPv4 → `Connection refused` con el servicio sano. Los healthchecks usan **`127.0.0.1`**.
+3. **`time.Since(time.Now())`** en el latido del unifier → `uptime: "221ns"` (resta negativa). Se guarda `inicio` y se mide contra él.
+
+### Deuda eliminada (regla de Cris: nada instalado que no se use)
+
+| Elemento | Acción | Por qué |
+|---|---|---|
+| `go-mutesting` | **borrado** | usa `x/tools` de 2019, crashea con Go 1.27. Reemplazado por `ooze` |
+| `undici` (npm) | **quitado** de los 3 scrapers | Node 26 tiene `fetch` nativo global |
+| `@vitest/coverage-v8` | **quitado** | no se pidió, no se usa |
+| `unifier/main.go` | **borrado** | tenía `main()` duplicado; el real vive en `canonico.go` |
+
+### Tests que corren de verdad
+
+| Suite | Resultado |
+|---|---|
+| `scrapers/shared` vitest | **25/25 passed** (416 ms) |
+| `unifier` go test | **11/11 passed** |
+| `portal` tsc + vite build | limpio |
+
+### Contenedores: qué corre como quién
+
+Los scrapers corren como **uid 10001**, no root (verificado con `id` dentro del contenedor).
+
+---
+
 ## Próximo paso
 
-Construir Fase 1 (esqueleto + Redis), siguiendo `PLAN.md`.
+Fase 2: extracción real por retailer (sitemap/Falabella→listado, Ripley→sitemap, Paris→Playwright).

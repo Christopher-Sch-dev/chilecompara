@@ -50,7 +50,7 @@ panic: ... golang.org/x/tools/go/packages.(*loader).loadRecursive
 
 **Reemplazado por `ooze`**, que sí soporta Go 1.25+ y se integra como test nativo.
 
-Se deja instalado en `~/go/bin/go-mutesting` sin usar. Si se quiere limpiar: `rm ~/go/bin/go-mutesting`.
+Se dejaba instalado en `~/go/bin/go-mutesting` sin usar. **Borrado el 31 dic 2026** (regla: nada instalado que no se use).
 
 ### `playwright-core` — insuficiente
 
@@ -102,6 +102,22 @@ Ambos funcionan. **Node es más lento en esta máquina:**
 | Apple iPhone 18 Pro 256GB Plata Liberado | $1.439.990 |
 
 **Observación para el unificador:** Paris nombra `iPhone 16e` y `iPhone 16` — **son modelos distintos**. El algoritmo v3 los separa porque `gen` = `16` en ambos pero el sufijo `e` no está en la lista. **Hay que agregar `e` a los sufijos.** Detectado con datos reales, no en el papel.
+
+---
+
+## Docker verificado (Fase 1)
+
+| Elemento | Verificación real |
+|---|---|
+| Los 7 servicios | `docker compose ps` → **7/7 `healthy`** con un solo `up -d` |
+| Redis AOF | `CONFIG GET appendonly` → `yes`; `appendfsync` → `everysec` |
+| Persistencia RF-3 | `SET` → `restart redis` → dato presente → **`down` completo → `up`** → dato presente |
+| Volumen | `docker volume ls` → `chilecompara-redis-data` sobrevive al `down` |
+| Redis Streams | `XADD` → `XLEN 1` → `XRANGE` devuelve el campo. **redis 8.12.2** |
+| Portal sirviendo | `curl :3000` → `200`, 219 B |
+| Proxy del portal | `curl :3000/api/products` → `[]` (llega al api por `http://api:8080`) |
+| Usuario de los scrapers | `id` dentro del contenedor → `uid=10001(app)`, **no root** |
+| Imagen de paris | `v1.65.2-noble` confirmado contra la API de tags de mcr (v1.65.3 **no existe**) |
 
 ---
 
