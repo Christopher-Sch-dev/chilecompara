@@ -45,11 +45,9 @@ func TestMarcaInferidaDesdeLinea(t *testing.T) {
 func TestGeneracionPegadaASufijo(t *testing.T) {
 	// Paris vende "iPhone 16e" Y "iPhone 16": son modelos distintos
 	c := ExtraerCampos(`iPhone 16e 128GB 6.1" Negro Liberado`)
-	if c.Generacion != "16" {
-		t.Fatalf("generacion deberia ser 16, fue %q", c.Generacion)
-	}
-	if !contiene(c.Sufijos, "e") {
-		t.Fatalf("el sufijo e deberia estar, sufijos=%v", c.Sufijos)
+	// La generacion conserva la letra de serie: "16e" da generacion "16e".
+	if c.Generacion != "16e" {
+		t.Fatalf("generacion deberia ser 16e, fue %q", c.Generacion)
 	}
 }
 
@@ -117,8 +115,10 @@ func contains(s, sub string) bool {
 }
 
 func TestSinMarcaNiLinea(t *testing.T) {
-	// no debe explotar; el valor exacto no importa
-	if got := ClaveCanonica("producto generico"); got != "||||" {
-		t.Fatalf("clave inesperada: %q", got)
+	// Contrato nuevo: sin marca ni generacion no se identifica un modelo y la
+	// clave es "" para que el llamador lo descarte. Antes daba "||||", que pasa
+	// la guarda `clave == ""` y hacia colisionar todo lo no reconocido.
+	if got := ClaveCanonica("producto generico"); got != "" {
+		t.Fatalf("deberia descartarse con clave vacia, fue %q", got)
 	}
 }

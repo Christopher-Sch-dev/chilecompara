@@ -27,7 +27,7 @@ type Producto struct {
 	Marca     string            `json:"brand"`
 	Precios   map[string]int64  `json:"prices"`
 	URLs      map[string]string `json:"urls"`
-	MasBarato string            `json:"cheapest"`
+	MasBarato int64             `json:"cheapest"`
 	Confianza float64           `json:"confidence"`
 }
 
@@ -67,7 +67,7 @@ func aProducto(c Canonic) Producto {
 		Marca:     c.Marca,
 		Precios:   precios,
 		URLs:      urls,
-		MasBarato: fmt.Sprintf("%d", c.MasBarato),
+		MasBarato: c.MasBarato,
 		Confianza: math.Round(confianza*100) / 100,
 	}
 }
@@ -113,26 +113,35 @@ func main() {
 
 		productos := []Producto{}
 
-		// Si Redis no responde se devuelve la lista vacia igual:
-		// el portal no debe romperse porque el backend este arrancando.
-		if err := rdb.Ping(ctx).Err(); err == nil {
-			if plano, err := rdb.HGetAll(ctx, "canonicos").Result(); err == nil {
-				for _, cuerpo := range plano {
-					var c Canonic
-					if err := json.Unmarshal([]byte(cuerpo), &c); err != nil {
-						continue // una entrada corrupta no tumba el resto
-					}
-					productos = append(productos, aProducto(c))
-				}
+		// Si Redis no responde se responde 503. Antes se devolvia 200 con una
+		// lista vacia, que es peor: el cliente no distingue "no hay productos"
+		// de "el backend esta caido" y el fallo pasa inadvertido.
+		if err := rdb.Ping(ctx).Err(); err != nil {
+			logJSON("redis_caido", map[string]any{"error": err.Error()})
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "redis no disponible"})
+			return
+		}
+
+		plano, err := rdb.HGetAll(ctx, "canonicos").Result()
+		if err != nil {
+			logJSON("lectura_fallida", map[string]any{"error": err.Error()})
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no se pudo leer el catalogo"})
+			return
+		}
+
+		for _, cuerpo := range plano {
+			var c Canonic
+			if err := json.Unmarshal([]byte(cuerpo), &c); err != nil {
+				continue // una entrada corrupta no tumba el resto
 			}
+			productos = append(productos, aProducto(c))
 		}
 
 		// orden estable por precio ascendente: el mas barato primero
 		sort.Slice(productos, func(i, j int) bool {
-			var a, b int64
-			fmt.Sscan(productos[i].MasBarato, &a)
-			fmt.Sscan(productos[j].MasBarato, &b)
-			return a < b
+			return productos[i].MasBarato < productos[j].MasBarato
 		})
 
 		_ = json.NewEncoder(w).Encode(productos)

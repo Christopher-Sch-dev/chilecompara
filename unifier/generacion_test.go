@@ -11,11 +11,13 @@ func TestGeneracionNoEsLaRedMovil(t *testing.T) {
 		nombre string
 		gen    string
 	}{
-		{"Samsung Galaxy S24 FE 5G 256 GB Dual SIM", "24"},
-		{"Samsung Galaxy S20 FE 256GB - Reacondicionado", "20"},
-		{"Xiaomi POCO M6 PRO 4G 8GB+256GB Morado", "6"},
-		{"iPhone 16e 128GB", "16"},
-		{"Galaxy A56 5G 256GB", "56"},
+		// La generacion conserva la letra de serie ("s24" != "a24"), pero
+		// NUNCA toma el "5g"/"4g", que es red movil y no generacion.
+		{"Samsung Galaxy S24 FE 5G 256 GB Dual SIM", "s24"},
+		{"Samsung Galaxy S20 FE 256GB - Reacondicionado", "s20"},
+		{"Xiaomi POCO M6 PRO 4G 8GB+256GB Morado", "m6"},
+		{"iPhone 16e 128GB", "16e"},
+		{"Galaxy A56 5G 256GB", "a56"},
 	}
 
 	for _, c := range casos {

@@ -108,21 +108,49 @@ Con los tres retailers corriendo en el compose (31 dic 2026, tras filtrar reacon
 | Falabella extrae | 80 productos, 0 fallos |
 | Paris extrae | 40 productos, 0 fallos |
 | Ripley extrae | 40 productos, 0 fallos |
-| unifier agrupa | 206 crudos → **141 canónicos** |
-| API publica | 141 productos, **4 comparados entre tiendas** |
+| unifier agrupa | 206 crudos → **116 canónicos** |
+| API publica | 116 productos, **11 comparados entre tiendas** (1 en las tres) |
 
-Los cuatro cruces reales:
+Los cruces reales tras corregir el unificador:
 
 | Producto | Falabella | Paris | Ripley | Diferencia |
 |---|---|---|---|---|
-| Galaxy A56 5G 12+256GB | **$529.990** | $569.990 | — | $40.000 |
-| Galaxy S22 128GB | **$284.990** | $499.990 | — | $215.000 |
-| Xiaomi 14T 512GB | **$599.990** | — | $969.990 | $370.000 |
+| Xiaomi Redmi Note 17 5G 128GB | **$259.990** | $279.990 | $319.990 | $60.000 |
+| Galaxy S26 Ultra 256GB | **$1.049.990** | — | $1.299.990 | $250.000 |
+| Galaxy S26 Ultra 512GB | $1.669.990 | — | **$1.549.990** | $120.000 |
 | Galaxy A36 128GB | — | $419.990 | **$299.990** | $120.000 |
+| Galaxy S26+ 256GB | **$799.990** | — | $899.990 | $100.000 |
+| Xiaomi Redmi Note 14S 256GB | **$239.990** | $257.990 | — | $18.000 |
+| Galaxy A07 128GB | $239.990 | — | **$189.990** | $50.000 |
+| Redmi Note 17 Pro Max 5G | **$509.990** | — | $549.990 | $40.000 |
+| Redmi A7 Pro 64GB | $154.990 | — | **$129.990** | $25.000 |
+| Galaxy A17 5G 128GB | $229.990 | — | **$219.990** | $10.000 |
+| Galaxy A17 5G 256GB | $309.990 | — | **$299.990** | $10.000 |
 
-### Por qué solo 4 cruces, y por qué eso es correcto
+### Cómo se llegó de 4 a 11 cruces
 
-No es una falla del unificador: es lo que hay en los catálogos. Medido el 31 dic 2026:
+La primera versión publicaba **4** comparaciones. No era el catálogo: eran cinco defectos del
+unificador, cada uno con un caso medido y un test que falla si se revierte.
+
+| Defecto | Qué hacía | Consecuencia medida |
+|---|---|---|
+| Letra de serie descartada | `S24` y `A24` daban la misma clave | dos modelos distintos se fusionaban |
+| Clave `"\|\|\|\|"` nunca descartada | la guarda comparaba contra `""` y no disparaba | **41 de 141 productos (29%)** caían en una sola entrada |
+| Generación solo con línea conocida | `lineas` es una lista de 13 nombres | `HONOR 600` y `HONOR 600E` colisionaban |
+| Letras sueltas como sufijo | `e-SIM`/`USB-C` metían `c-e` al modelo | separaba productos idénticos |
+| Agrupador por lote de 50 | `HSET` sobrescribía | si Falabella caía en el lote 1 y Paris en el 2, **la oferta de Falabella desaparecía** |
+
+El último era el más caro: con 206 mensajes hay 5 lotes, y cada lote creaba un agrupador nuevo.
+
+**Lo que sigue faltando:** el canónico identifica por texto (`marca|línea|generación|sufijo|almacenamiento`),
+no por el SKU del fabricante. SoloTodo identifica por `part_number` y distingue color y variante de
+RAM; con esa llave un Galaxy A56 aparece en 6 tiendas. Nosotros vemos 2. Migrar la identidad a
+`part_number` exige re-unificar todo y romper los tests de clave: se declara como deuda, no se
+esconde.
+
+### Por qué no hay muchos más cruces
+
+Los catálogos no se solapan tanto como parece. Medido el 31 dic 2026:
 
 | Retailer | Productos | Reacondicionados/openbox | Nuevos |
 |---|---|---|---|
@@ -132,10 +160,10 @@ No es una falla del unificador: es lo que hay en los catálogos. Medido el 31 di
 
 Ripley vende nuevo; los otros dos venden mayoritariamente refurbished. Un reacondicionado **no es
 el mismo producto** que el nuevo y compararlos cruzado sería mentir sobre el precio, así que se
-filtran (`USADO_FALABELLA` en `scrapers/shared/src/filtros.ts`). Al aplicar el filtro, Falabella
-publicó 43 nuevos y descartó 37 duplicados.
+filtran en **las tres tiendas** (`esUsado()` en `scrapers/shared/src/filtros.ts`).
 
-Forzar más cruces requeriría inventar equivalencias. Preferimos 4 comparaciones verdaderas.
+Forzar más cruces requeriría inventar equivalencias. Preferimos 11 comparaciones verdaderas.
+
 
 
 ## Decisiones técnicas y sus consecuencias
@@ -218,15 +246,16 @@ Los tests en verde no probaban lo que parecía. Cuatro fallos que solo aparecier
 3. **`XADD MAXLEN ~ 5` no recorta.** Con umbral chico, el modo aproximado dejó 12 entradas. Se usa
    `=` (exacto).
 
-4. **El tope del stream es inalcanzable.** La dedup limita a ~120 entradas por ciclo, así que
-   `MAXLEN 5000` nunca actúa. Un tope que no se puede alcanzar se lee como protección y no lo es.
-   Se mantiene porque acota el peor caso si la dedup falla, pero está declarado, no escondido.
+4. **El tope del stream es inalcanzable por ciclo.** Con `MAXLEN 5000` y ~160 entradas
+   publicadas por ciclo completo, el recorte no actúa en la práctica (medido: `XLEN` = 159).
+   Un tope que no se puede alcanzar se lee como protección y no lo es. Se mantiene porque acota
+   el peor caso si un ciclo se repite muchas veces seguidas, pero está declarado, no escondido.
 
 ## Tests
 
 ```bash
-pnpm -C scrapers/shared test    # 95 tests · extracción, filtros, canonicalización, streams
-cd unifier && go test ./...     # 23 tests · unificación, agrupación, generación
+pnpm -C scrapers/shared test    # 99 tests · extracción, filtros, canonicalización, streams
+cd unifier && go test ./...     # 21 tests · unificación, agrupación, generación, fusión
 ```
 
 Los tests que importan son los pares: `iPhone 16e` y `iPhone 16` **no** se unen; `S20 FE` y

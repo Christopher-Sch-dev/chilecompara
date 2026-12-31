@@ -22,13 +22,27 @@ Comparador de precios de smartphones (Chile) que scrapea **Falabella, Paris y Ri
 
 ## DECISIONES VIGENTES
 
-### D-001 — Vía de extracción por sitio (REVISADA tras auditoría)
+### D-001 — Vía de extracción por sitio (REVISADA 31 dic 2026, medida)
 
-| Sitio | Vía | Navegador | Base |
+| Sitio | Vía | Navegador | Base medida |
 |---|---|---|---|
-| **Falabella** | `/search?Ntt=` → JSON-LD `ItemList` | ❌ NO | curl 200, 48 productos, 2,3 MB |
-| **Paris** | `/search?q=` → DOM renderizado | ✅ **SÍ** | 0 productos sin JS vs 23 con JS |
+| **Falabella** | `/search?Ntt=` → JSON-LD `ItemList` | ❌ NO (listado) | curl 200, 48 productos, 2,3 MB |
+| **Falabella (ficha)** | PDP `/product/...` | ✅ **SÍ** | curl **403** `<title>Cloudflare</title>` ×3 vs Chromium **200** con `ld+json` `Product` |
+| **Paris** | `/search?q=` → DOM estático | ❌ NO | sirve JSON-LD con curl; 0 productos solo si se parsea el DOM sin JS |
 | **Ripley** | **sitemap → PDP** → JSON-LD | ❌ NO | `/search/` **prohibido por robots.txt** |
+
+**Corrección importante.** Una versión anterior de este archivo decía que Paris
+necesitaba navegador y que Falabella no. Es al revés, y se midió: la **ficha**
+de Falabella está detrás de Cloudflare y responde 403 a `curl` (8.24 alpine)
+con 292 KB de challenge; el **mismo** Playwright del producto, con userAgent de
+Chrome, `locale es-CL` y viewport 1366×900, recibe 200 con el JSON-LD. La IP
+saliente es idéntica en host y contenedor (`201.188.211.33`), así que el 403 no
+era IP ni headless: era la falta de userAgent. Paris sirve JSON-LD estático.
+
+Por eso `falabella` corre sobre la imagen de Playwright con `ipc: host` e
+`init: true`, y `paris` sobre alpine sin Chromium. Un contenedor de más de 1,4 GB
+para Paris era peso muerto; Falabella con 256 MB se quedaba sin aire al abrir
+el navegador.
 
 **Por qué Ripley cambió:** `simple.ripley.cl/robots.txt` dice `Disallow: /search/` bajo `User-agent: *`. El diseño original violaba robots.txt. La PDP (`/iphone-16-128gb-...`) no está bajo `/search/` y devuelve JSON-LD con precio `949990`.
 
@@ -362,3 +376,77 @@ Juntos: `S20 FE` y `S24 FE` producían **la misma clave** (`samsung|galaxy||fe|2
 ## Próximo paso
 
 Fase 6: portal consumiendo `/api/products` + README con Mermaid + video.
+
+### D-010 — Identidad canónica: la letra de serie se conserva (31 dic 2026)
+
+`separarGeneracion` descartaba el prefijo de una letra, así que **Galaxy S24** y
+**Galaxy A24** producían la MISMA clave (`samsung|galaxy|24||256gb`) y se
+fusionaban como un solo equipo. Un S24 de Ripley y un A24 de Falabella habrían
+mostrado una diferencia de precio inexistente.
+
+Ahora la generación conserva la letra (`s24` ≠ `a24`) y también el sufijo pegado
+(`16e` ≠ `16`). La red móvil sigue excluida: `5g`/`4g` nunca son generación.
+
+**Test:** `TestSeparaModelosDistintos`, `TestGeneracionPegadaASufijo`.
+**Mutación:** revertir a `token[inicio:i]` hace fallar 4 tests.
+
+### D-011 — La clave vacía no agrupa (31 dic 2026)
+
+`ClaveCanonica` devolvía `"||||"` para un nombre irreconocible. La guarda del
+agrupador comparaba contra `""`, así que **nunca disparaba** y todos los
+productos sin marca ni generación caían en una sola entrada. Medido: 41 de 141
+productos (29%) estaban ahí.
+
+Ahora devuelve `""` y el agrupador los descarta. Es la misma regla que el resto
+del proyecto: **una guarda que nunca se cumple se lee como protección y no lo es.**
+
+### D-012 — La generación se busca siempre, no solo con línea conocida (31 dic 2026)
+
+El bloque de extracción vivía dentro de `if c.Linea != ""`, y `lineas` es una
+lista cerrada de 13 nombres. Todo lo demás (HONOR, VIVO, INFINIX, TECNO, RAZR)
+quedaba sin generación: `HONOR 600` y `HONOR 600E` daban `honor||||512gb`.
+
+Ahora se busca haya o no línea. Los números de 3+ dígitos solo cuentan como
+generación si traen sufijo pegado (`600e` sí, `600` no: sería año o modelo).
+
+### D-013 — El agrupador fusiona, no sobrescribe (31 dic 2026)
+
+`NuevoAgrupador()` se creaba **por lote de 50 mensajes** y `HSET` escribía
+encima. Con 206 mensajes son 5 lotes: si Falabella caía en el 1 y Paris en el 2
+para el mismo equipo, **la oferta de Falabella desaparecía**.
+
+Ahora `publicarCanonicos` lee lo que ya está en el hash, fusiona las ofertas por
+retailer y escribe. `XADD` lleva `MAXLEN 5000` y el `XACK` solo se hace si la
+publicación no falló: antes se confirmaba igual después de un error de escritura
+y el mensaje se perdía para siempre.
+
+**Test:** `TestFusionEntreLotes`.
+
+### D-014 — La condición se filtra en las tres tiendas (31 dic 2026)
+
+Un reacondicionado no es comparable contra el nuevo. El filtro existía solo en
+Falabella; Paris (21 de 34 usados) metía equipos usados a la comparación.
+
+Medido el 31 dic 2026: Falabella 33/57 usados, Paris 21/34, Ripley 0/36.
+La regla pasó a `esUsado()` compartida y se aplica en las tres.
+
+**Test:** `filtros-condicion.test.ts` (4 casos).
+
+### D-015 — Los precios no se congelan (31 dic 2026)
+
+La dedup usaba `sha256(retailer|url)`. Si el precio cambiaba, el producto se
+marcaba duplicado y **no se volvía a publicar**: el precio quedaba congelado
+desde el primer scrape. Ahora la huella incluye el precio.
+
+**Nota honesta:** un cambio de precio republica; el historial completo de
+precios no se guarda (fuera del alcance del desafío y declarado en el README).
+
+### D-016 — La salud se comprueba, no se declara (31 dic 2026)
+
+Los tres scrapers tenían `healthcheck: node -e "process.exit(0)"`, que **siempre
+da verde**: no prueba nada. Ahora comprueban que el proceso vive (`pgrep -f node`).
+
+La API devolvía `200 []` cuando Redis estaba caído, indistinguible de «no hay
+productos». Ahora devuelve **503**. Verificado deteniendo redis: responde 503.
+
+`cheapest` viaja como número, no como string.

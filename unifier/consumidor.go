@@ -19,6 +19,9 @@ const (
 	streamCrudo   = "productos:crudo"
 	streamCanon   = "productos:canonicos"
 	grupoDefault  = "unifier"
+	// El stream de canonicos no puede crecer sin tope: cada republicacion anade
+	// una entrada y Redis terminaria comiendo memoria del host.
+	topeCanon = 5000
 	bloqueoLectMs = 5000
 	loteLectura   = 50
 )

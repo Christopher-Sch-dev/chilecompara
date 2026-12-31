@@ -46,11 +46,13 @@ var lineaAMarca = map[string]string{
 
 // Sufijos que distinguen modelos de la misma generacion.
 // "iPhone 16e" y "iPhone 16" son productos distintos.
+//
+// NO se incluyen letras sueltas (e, s, c, x, r, t): medido, "e-SIM" y "USB-C"
+// inyectaban "c-e" como sufijo del modelo y separaban productos identicos.
 var sufijos = map[string]bool{
 	"pro": true, "max": true, "ultra": true, "plus": true, "fe": true,
-	"mini": true, "lite": true, "se": true, "e": true, "s": true, "c": true,
-	"x": true, "r": true, "t": true, "air": true, "fold": true, "flip": true,
-	"neo": true, "prime": true,
+	"mini": true, "lite": true, "se": true, "air": true, "fold": true,
+	"flip": true, "neo": true, "prime": true,
 }
 
 // CamposProducto son los cinco datos que identifican un modelo.
@@ -131,7 +133,14 @@ func separarGeneracion(token string) (gen string, sufijo string, ok bool) {
 	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
 		i++
 	}
-	if i == inicio || i-inicio > 2 {
+	// Hasta 2 digitos es el caso normal (s24, a56, 14, 16). Hasta 4 se acepta
+	// SOLO si queda un sufijo pegado, para "600e"/"600": medido, HONOR 600 y
+	// HONOR 600E daban la misma clave porque el 600 de tres digitos se rechazaba.
+	tope := 2
+	if i < len(token) {
+		tope = 4
+	}
+	if i == inicio || i-inicio > tope {
 		return "", "", false
 	}
 	// el numero tiene que ir pegado al prefijo: "s24" si, "ss24" no
@@ -143,7 +152,12 @@ func separarGeneracion(token string) (gen string, sufijo string, ok bool) {
 	for _, d := range token[inicio:i] {
 		n = n*10 + int(d-'0')
 	}
-	if n < 1 || n > 99 {
+	if n < 1 || n > 9999 {
+		return "", "", false
+	}
+	// Un numero de 3+ digitos sin sufijo (600, 2020) no es generacion de linea:
+	// es año o numero de modelo. Solo cuenta si trae sufijo pegado (600e).
+	if n > 99 && !(i < len(token) && i > inicio) {
 		return "", "", false
 	}
 
@@ -152,7 +166,14 @@ func separarGeneracion(token string) (gen string, sufijo string, ok bool) {
 	if resto == "g" && (n == 3 || n == 4 || n == 5) {
 		return "", "", false
 	}
-	return token[inicio:i], resto, true
+	// La letra de serie SE CONSERVA: "s24" y "a24" son modelos distintos.
+	// Medido: sin el prefijo, Galaxy S24 y Galaxy A24 colisionaban en
+	// "samsung|galaxy|24||256gb" y se fusionaban como si fueran el mismo equipo.
+	//
+	// El sufijo pegado tambien se conserva: "16e" != "16". Antes la "e" vivia en
+	// la lista de sufijos, que ahora no tiene letras sueltas para no contaminar
+	// con "e-SIM"/"USB-C".
+	return token[:i+len(resto)], "", true
 }
 
 // ExtraerCampos saca los cinco campos identificadores de un nombre de producto.
@@ -184,14 +205,20 @@ func ExtraerCampos(nombre string) CamposProducto {
 	}
 
 	sufijoPegado := ""
+	desde := 0
 	if c.Linea != "" {
-		desde := indice(tokens, c.Linea) + 1
-		for _, t := range tokens[desde:min(desde+5, len(tokens))] {
-			if gen, suf, ok := separarGeneracion(t); ok {
-				c.Generacion = gen
-				sufijoPegado = suf
-				break
-			}
+		desde = indice(tokens, c.Linea) + 1
+	}
+	// La generacion se busca haya o no linea conocida. Antes solo se buscaba
+	// dentro del `if c.Linea != ""`, asi que cualquier marca fuera de la lista
+	// cerrada (HONOR, VIVO, INFINIX, TECNO, RAZR...) quedaba sin generacion y
+	// colisionaba con sus hermanos. Medido: "HONOR 600" y "HONOR 600E" daban
+	// la misma clave "honor||||512gb"; 41 de 141 productos caian ahi.
+	for _, t := range tokens[desde:min(desde+5, len(tokens))] {
+		if gen, suf, ok := separarGeneracion(t); ok {
+			c.Generacion = gen
+			sufijoPegado = suf
+			break
 		}
 	}
 
@@ -213,8 +240,16 @@ func ExtraerCampos(nombre string) CamposProducto {
 
 // ClaveCanonica devuelve la parte estable de la clave, sin hashear.
 // Se expone aparte del hash para poder testearla y leerla en los logs.
+//
+// Devuelve "" cuando el nombre no permite identificar un modelo, para que el
+// llamador lo descarte. Sin esto, un nombre irreconocible producia "||||", que
+// NO es igual a "" y por lo tanto pasaba la guarda: todos los productos no
+// reconocidos colisionaban en una sola entrada (medido: 41 de 141 productos).
 func ClaveCanonica(nombre string) string {
 	c := ExtraerCampos(nombre)
+	if c.Marca == "" && c.Generacion == "" {
+		return ""
+	}
 	return strings.Join([]string{
 		c.Marca, c.Linea, c.Generacion, strings.Join(c.Sufijos, "-"), c.Almacenamiento,
 	}, "|")
@@ -351,8 +386,13 @@ func bucleConsumo(ctx context.Context, rdb *redis.Client, consumido chan<- int) 
 		}
 
 		canonicos := lote.Resultado()
+		// El ACK solo se hace si la publicacion funciono. Antes se confirmaba
+		// igual tras un fallo de escritura, y el mensaje se perdia para siempre:
+		// Redis lo daba por entregado y nadie lo volvia a procesar.
+		falloPublicacion := false
 		if n, err := publicarCanonicos(ctx, rdb, canonicos); err != nil {
 			log("publicacion_fallida", map[string]any{"error": err.Error()})
+			falloPublicacion = true
 		} else {
 			acumulado += n
 			log("lote", map[string]any{
@@ -362,7 +402,12 @@ func bucleConsumo(ctx context.Context, rdb *redis.Client, consumido chan<- int) 
 			})
 		}
 
-		// ACK despues de publicar: si se cae antes, la entrada se reprocesa
+		if falloPublicacion {
+			// se deja sin ACK: queda pendiente y se reintenta en la proxima vuelta
+			time.Sleep(time.Second)
+			continue
+		}
+
 		ids := make([]string, 0, len(msgs))
 		for _, m := range msgs {
 			ids = append(ids, m.ID)

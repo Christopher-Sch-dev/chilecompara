@@ -65,8 +65,14 @@ export async function publicar(
 
   try {
     const { createHash } = await import('node:crypto')
+    // La huella incluye el PRECIO. Antes era solo retailer|url, asi que un
+    // producto que bajaba o subia de precio se marcaba como duplicado y no se
+    // volvia a publicar: el precio quedaba congelado desde el primer scrape.
     const huella = (h: Hallazgo): string =>
-      createHash('sha256').update(`${h.retailer}|${h.url}`).digest('hex').slice(0, 16)
+      createHash('sha256')
+        .update(`${h.retailer}|${h.url}|${h.precio}`)
+        .digest('hex')
+        .slice(0, 16)
 
     for (const h of hallazgos) {
       const clave = huella(h)

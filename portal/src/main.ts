@@ -17,7 +17,7 @@ interface Producto {
   brand: string
   prices: Record<string, number>
   urls?: Record<string, string>
-  cheapest: string
+  cheapest: number
   confidence: number
 }
 

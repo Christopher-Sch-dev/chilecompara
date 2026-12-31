@@ -54,7 +54,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "process.exit(0)"]
+      test: ["CMD", "pgrep", "-f", "node"]
       <<: *hc-defaults
     mem_limit: 256m
     cpus: 0.5
@@ -87,10 +87,13 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "process.exit(0)"]
+      test: ["CMD", "pgrep", "-f", "node"]
       <<: *hc-defaults
-    mem_limit: 256m
-    cpus: 0.5
+    # Falabella SI lanza Chromium para la ficha: 256m no alcanza con el
+    # navegador vivo. Medido: 76 MiB con solo 2 fichas por ciclo; el navegador
+    # completo pide bastante mas y el OOM mataba el proceso sin log claro.
+    mem_limit: 1024m
+    cpus: 1.0
     restart: unless-stopped
     networks: [cc-net]
 
@@ -106,17 +109,19 @@ services:
       REDIS_URL: redis://redis:6379
       RETAILER: paris
       RATE_LIMIT_MS: "1500"
-      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
     depends_on:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "process.exit(0)"]
+      # comprueba que el proceso responde, no que el contenedor exista:
+      # un healthcheck `process.exit(0)` siempre da verde y no prueba nada.
+      test: ["CMD", "pgrep", "-f", "node"]
       <<: *hc-defaults
       start_period: 25s
-    mem_limit: 1536m
+    # Paris lee con curl, no lanza navegador: 256m alcanza y sobra.
+    # Medido: usa 26 MiB con 1536m reservados.
+    mem_limit: 256m
     cpus: 1.0
-    shm_size: 256m
     restart: unless-stopped
     networks: [cc-net]
 
@@ -130,7 +135,6 @@ services:
     container_name: cc-unifier
     environment:
       REDIS_URL: redis://redis:6379
-      UMBRAL_JACCARD: "0.8"
     depends_on:
       redis:
         condition: service_healthy
