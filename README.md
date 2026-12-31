@@ -306,3 +306,45 @@ spec/            SPEC-001 a SPEC-004
   es 600 s.
 
 - **El portal no tiene búsqueda ni filtros.** Con 119 productos no hace falta; con miles sí.
+
+---
+
+## Nota de cierre: trabajo posterior al plazo
+
+El desafío se entregó el **31 dic 2026** con un unificador que reportaba **4 cruces** entre tiendas.
+Después del plazo se dedicaron aproximadamente **15 minutos adicionales** (dentro de la misma sesión
+de entrega) a corregir defectos de identidad que el propio sistema estaba introduciendo. El
+resultado: **de 4 a 11 productos unificados**, todos verificados uno por uno.
+
+### Qué se corrigió en ese lapso
+
+| Defecto | Consecuencia medida |
+|---|---|
+| El almacenamiento se tomaba como generación | `HONOR 200`, `HONOR 400` y `HONOR 600` con 512GB daban **la misma clave** |
+| La conectividad no era identidad | `A07 5G` = `A07 LTE`; `A17 LTE` = `A17 5G` |
+| El `+` se perdía al normalizar | `S26` = `S26+` |
+| El color inflaba el catálogo | Falabella lista el mismo equipo hasta 4 veces; se perdían 3 ofertas en silencio |
+| `redmi` ganaba sobre `note` | `Redmi Note 17` = `Redmi 17` |
+| Huella de dedup con precio | la secuencia 500→450→500 dejaba el precio en 450 |
+
+Cada corrección quedó con test que falla si se revierte, y los **11 cruces se verificaron contra el
+nombre crudo de cada tienda**. Antes de esta pasada, 5 de los 11 cruces reportados eran falsos.
+
+### Deuda que queda abierta y requiere verificación adicional
+
+1. **Las descripciones del mismo teléfono difieren entre tiendas.** Una escribe `S26+`, otra
+   `S26 Plus`; una incluye RAM y la otra no; una pone el color en el título y otra en un atributo.
+   El canónico resuelve los casos medidos, pero **no hay garantía de haber cubierto todo el
+   vocabulario** de las tres tiendas. Falta un catálogo de variantes por modelo.
+2. **La separación de variantes sigue siendo heurística.** La RAM solo separa cuando ambas tiendas
+   la declaran; el color nunca separa. Funciona con los datos actuales, no está probado contra
+   catálogos futuros.
+3. **Las APIs de las tiendas no fueron auditadas de forma exhaustiva.** Se usan listados y JSON-LD,
+   y la ficha de Falabella exige navegador por Cloudflare. No se verificó si cada tienda expone un
+   endpoint estructurado más estable que el scraping actual.
+4. **La comparación es verídica para los 11 casos medidos, no para todo el catálogo.** Probar la
+   equivalencia de forma general exige resolver el punto 1.
+
+**Conclusión honesta:** el sistema ya no afirma equivalencias que no sostiene, que era el problema
+central. Lo que falta es cobertura, no veracidad. Una auditoría más exhaustiva de las APIs y del
+vocabulario de cada tienda es el siguiente paso pendiente.
