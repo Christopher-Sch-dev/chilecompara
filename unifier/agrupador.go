@@ -95,10 +95,23 @@ func (a *Agrupador) Vacio() bool {
 //
 // El hash permite que la API lea por clave sin recorrer el stream, y el stream
 // deja el historial para quien lo consuma despues.
+//
+// FUSIONA antes de escribir. Medido: el agrupador se creaba por lote de 50, asi
+// que si Falabella caia en el lote 1 y Paris en el lote 2 para el mismo equipo,
+// el HSET del lote 2 pisaba la oferta de Falabella y la comparacion desaparecia.
+// Ahora se lee lo que ya hay y se unen las ofertas por retailer.
 func publicarCanonicos(ctx context.Context, rdb *redis.Client, lista []Canonico) (int, error) {
 	publicados := 0
 
 	for _, c := range lista {
+		// lo que ya estaba publicado para esta clave
+		if previo, err := rdb.HGet(ctx, "canonicos", c.Clave).Result(); err == nil && previo != "" {
+			var existente Canonico
+			if json.Unmarshal([]byte(previo), &existente) == nil {
+				c = fusionar(existente, c)
+			}
+		}
+
 		cuerpo, err := json.Marshal(c)
 		if err != nil {
 			continue
@@ -110,6 +123,8 @@ func publicarCanonicos(ctx context.Context, rdb *redis.Client, lista []Canonico)
 
 		if err := rdb.XAdd(ctx, &redis.XAddArgs{
 			Stream: streamCanon,
+			MaxLen: topeCanon,
+			Approx: true,
 			Values: map[string]any{"clave": c.Clave, "json": string(cuerpo)},
 		}).Err(); err != nil {
 			return publicados, err
@@ -118,4 +133,26 @@ func publicarCanonicos(ctx context.Context, rdb *redis.Client, lista []Canonico)
 	}
 
 	return publicados, nil
+}
+
+// fusionar une las ofertas de dos versiones del mismo canonico sin duplicar
+// tienda. Las ofertas nuevas ganan: son las que se acaban de leer del sitio.
+func fusionar(viejo, nuevo Canonico) Canonico {
+	porTienda := map[string]Oferta{}
+	for _, o := range viejo.Ofertas {
+		porTienda[o.Retailer] = o
+	}
+	for _, o := range nuevo.Ofertas {
+		porTienda[o.Retailer] = o
+	}
+
+	ofertas := make([]Oferta, 0, len(porTienda))
+	for _, o := range porTienda {
+		ofertas = append(ofertas, o)
+	}
+	sort.Slice(ofertas, func(i, j int) bool { return ofertas[i].Precio < ofertas[j].Precio })
+
+	nuevo.Ofertas = ofertas
+	nuevo.MasBarato = ofertas[0].Precio
+	return nuevo
 }
