@@ -22,12 +22,19 @@ RUN --mount=type=cache,id=pnpm-store,target=/var/cache/pnpm \
     pnpm install --store-dir /var/cache/pnpm --frozen-lockfile --filter @chilecompara/falabella...
 COPY scrapers/shared ./scrapers/shared
 COPY scrapers/falabella ./scrapers/falabella
+# shared se compila a JS: Node no puede stripear tipos bajo node_modules
+RUN pnpm --filter @chilecompara/shared build
 RUN pnpm deploy --filter @chilecompara/falabella --prod --legacy /out
 
-# --- runtime: imagen minima, usuario sin privilegios
-# La imagen base es Debian slim: el usuario se crea con useradd, no con adduser -D.
-FROM base AS runtime
-RUN useradd --system --create-home --uid 10001 app
+# --- runtime: alpine, porque el curl importa
+#
+# Ripley responde 403 a curl 8.14 (el de Debian 13) y 200 con 8.24, en la misma
+# red y con la misma URL. Alpine trae 8.24 sin repos extra. Medido, no supuesto.
+# La etapa base es Debian, asi que el runtime arranca de alpine y copia el Node
+# que ya fijo `pnpm runtime set node 26`.
+FROM alpine:3 AS runtime
+RUN apk add --no-cache curl nodejs \
+ && adduser -S -u 10001 app
 WORKDIR /app
 COPY --from=build --chown=10001:10001 /out ./
 USER 10001

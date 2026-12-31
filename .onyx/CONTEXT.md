@@ -217,6 +217,81 @@ Los scrapers corren como **uid 10001**, no root (verificado con `id` dentro del 
 
 ---
 
+## FASE 2 — EXTRACCIÓN REAL EN CONTENEDOR (31 dic 2026)
+
+Los tres scrapers extraen **dentro del contenedor**, con datos reales:
+
+| Retailer | Productos | Fallos | Tiempo | Vía |
+|---|---|---|---|---|
+| **Falabella** | **80** | 0 | 2,8 s | listado `/search?Ntt=` → JSON-LD `ItemList` |
+| **Paris** | **40** | 0 | 61 s | sitemap → ficha (h1 + `h2 paris-text` + sku) |
+| **Ripley** | **40** | 0 | 94 s | sitemap perezoso → ficha JSON-LD |
+
+### D-012 — Cloudflare bloquea por versión de curl (CAUSA RAÍZ, medida)
+
+**Síntoma:** Ripley devolvía 403 desde el contenedor y 200 desde el host.
+
+**Cinco hipótesis falsas antes de la buena**, cada una refutada midiendo:
+
+| Hipótesis | Refutación |
+|---|---|
+| "Ripley bloquea" | `curl` desde el host da 200 |
+| "Es la huella TLS/JA3 de Node" | `curl --tlsv1.2` también da 200 |
+| "Es la subnet Docker 172.23" | Un contenedor nuevo en bridge da 200 |
+| "Es rate limit temporal" | Tras 60 s de espera `cc-ripley` sigue en 403 |
+| "Es Cloudflare por IP" | `curlimages` en bridge pasa, `cc-ripley` no |
+
+**La variable real era la versión de curl:**
+
+```
+curl 8.14.1 (Debian 13, el que trae ghcr.io/pnpm/pnpm:12)  -> 403
+curl 8.23.0 (host Arch)                                     -> 200
+curl 8.24.0 (Alpine)                                        -> 200
+```
+
+Misma red, misma URL, mismo UA, mismo TLS negociado (`TLSv1.3`, `ALPN h2`) y mismo `http_version=2`. Lo único distinto es la versión.
+
+**Mecanismo, según documentación oficial de Cloudflare:** el WAF puntúa bots y expone `cf.bot_management.ja3_hash` y `cf.bot_management.ja4` (https://developers.cloudflare.com/bots/reference/bot-management-variables/ y https://developers.cloudflare.com/bots/additional-configurations/ja3-ja4-fingerprint/). Las dos versiones de curl producen JA3/JA4 distintos, y el score cae del lado bloqueado en 8.14.
+
+**Decisión:** el runtime de los tres scrapers usa **`alpine:3` + `apk add curl nodejs`** (curl 8.24). No es cosmético.
+
+### D-013 — `shared` como dependencia real del workspace
+
+**Síntoma:** `Cannot find module '/shared/src/http.ts'` en el contenedor.
+
+**Causa:** ningún scraper declaraba `@chilecompara/shared`. En el host funcionaba por el symlink del workspace; `pnpm deploy --prod` no incluye lo que no está declarado.
+
+**Decisión:** los tres declaran `"@chilecompara/shared": "workspace:*"`.
+
+**Segundo problema encadenado:** Node **no puede stripear tipos bajo `node_modules`** (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). Por eso `shared` se **compila a JS** (`tsconfig.build.json` → `dist/`) en el build, y los scrapers importan de `@chilecompara/shared/dist/*.js`.
+
+### D-014 — Descubrimiento perezoso en Ripley (45 s → 7,9 s)
+
+El index de Ripley tiene 5 hijos; `productos_1P` son 2 sub-sitemaps y `productos_3P` son 24 de marketplace. Recorrer todo da **1.229.380 URLs** para 273 celulares, y cuesta 45 s **antes de leer una sola ficha**.
+
+**Decisión:** generador `async function*` que emite URLs bajo demanda y corta al llegar al límite. Prioriza `productos_1P` (catálogo propio, denso) sobre `3P`.
+
+### D-015 — `curl` como cliente HTTP, no `fetch`
+
+`pedir()` usa `curl` vía `spawn` en vez de `fetch`. Motivo: medido, `fetch` de Node también cae en el bloqueo de Cloudflare mientras `curl` pasa. `curl` ya está en la imagen, sin dependencias nuevas.
+
+### Idempotencia verificada
+
+| Prueba | Resultado |
+|---|---|
+| `docker compose up -d` dos veces | 2ª pasada: `Running`, **no recrea** |
+| `set` en Redis → `down` → `up` → `get` | **valor intacto** (volumen nombrado + AOF) |
+| `docker compose build` repetido | cache hit, sin cambios |
+
+### Tests
+
+| Suite | Resultado |
+|---|---|
+| `scrapers/shared` vitest | **90/90** en 4 archivos |
+| `tsc --noEmit` en los 4 paquetes | limpio |
+
+---
+
 ## Próximo paso
 
-Fase 2: extracción real por retailer (sitemap/Falabella→listado, Ripley→sitemap, Paris→Playwright).
+Fase 3: publicación a Redis Streams y unificación en Go.

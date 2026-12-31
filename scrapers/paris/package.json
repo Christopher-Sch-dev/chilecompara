@@ -11,8 +11,9 @@
     "start": "tsx src/main.ts"
   },
   "dependencies": {
-    "redis": "^5.10.1",
-    "playwright": "1.65.2"
+    "@chilecompara/shared": "workspace:*",
+    "playwright": "1.65.2",
+    "redis": "^5.10.1"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

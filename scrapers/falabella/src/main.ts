@@ -1,27 +1,52 @@
-// rol: entrypoint del scraper de Ripley. En esta fase solo arranca y reporta salud;
-// el scraping real llega en la Fase 2. Existe para que el contenedor sea sano
-// y el compose pueda levantarse completo.
+// rol: arranca el scraper de Falabella y corre un ciclo cada INTERVALO_MS.
+//
+// Sin `.unref()`: un servicio tiene que quedarse vivo. Con .unref() el proceso
+// muere al terminar el event loop y Docker lo reinicia en bucle.
 //
 // Falabella usa el listado /search?Ntt= con JSON-LD ItemList.
-// La PDP esta detras de Cloudflare (403 con curl); el listado no.
+// La ficha esta detras de Cloudflare (403); el listado no, y alcanza.
+
+import { cicloFalabella } from './falabella.ts'
 
 const REDIS_URL = process.env['REDIS_URL'] ?? 'redis://localhost:6379'
-const RATE_LIMIT_MS = Number(process.env['RATE_LIMIT_MS'] ?? '1500')
+const INTERVALO_MS = Number(process.env['INTERVALO_MS'] ?? '600000')
+const MAX_PRODUCTOS = Number(process.env['MAX_PRODUCTOS'] ?? '80')
 
 function log(msg: string, extra: Record<string, unknown> = {}): void {
   process.stdout.write(`${JSON.stringify({ ts: new Date().toISOString(), retailer: 'falabella', msg, ...extra })}\n`)
 }
 
-log('arrancando', { redis: REDIS_URL, rateLimitMs: RATE_LIMIT_MS })
+let corriendo = false
+let vueltas = 0
 
-// En Fase 2 esto pasa a ser el ciclo real: sitemap -> filtrar celulares -> PDP -> JSON-LD.
-setInterval(() => {
-  log('latido', { up: Math.floor(process.uptime()) })
-}, 30_000)
-// SIN .unref(): un servicio tiene que quedarse vivo. Con .unref() el proceso
-// muere al terminar el event loop y Docker lo reinicia en bucle.
+async function vuelta(): Promise<void> {
+  if (corriendo) {
+    log('ciclo_anterior_en_curso')
+    return
+  }
+  corriendo = true
+  vueltas++
+  try {
+    const resultado = await cicloFalabella({ maxProductos: MAX_PRODUCTOS })
+    log('ciclo_ok', {
+      vuelta: vueltas,
+      productos: resultado.hallazgos.length,
+      fallos: resultado.fallos.length,
+      ms: resultado.milisegundos,
+    })
+  } catch (causa) {
+    log('ciclo_error', { vuelta: vueltas, motivo: causa instanceof Error ? causa.message : String(causa) })
+  } finally {
+    corriendo = false
+  }
+}
+
+log('arrancando', { redis: REDIS_URL, intervaloMs: INTERVALO_MS, maxProductos: MAX_PRODUCTOS })
+
+await vuelta()
+setInterval(vuelta, INTERVALO_MS)
 
 process.on('SIGTERM', () => {
-  log('deteniendo')
+  log('deteniendo', { vueltas })
   process.exit(0)
 })
