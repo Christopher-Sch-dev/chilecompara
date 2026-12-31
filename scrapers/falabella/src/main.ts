@@ -7,6 +7,7 @@
 // La ficha esta detras de Cloudflare (403); el listado no, y alcanza.
 
 import { cicloFalabella } from './falabella.ts'
+import { publicar } from '@chilecompara/shared/dist/streams.js'
 
 const REDIS_URL = process.env['REDIS_URL'] ?? 'redis://localhost:6379'
 const INTERVALO_MS = Number(process.env['INTERVALO_MS'] ?? '600000')
@@ -28,10 +29,14 @@ async function vuelta(): Promise<void> {
   vueltas++
   try {
     const resultado = await cicloFalabella({ maxProductos: MAX_PRODUCTOS })
+    const pub = await publicar('falabella', resultado.hallazgos, { url: REDIS_URL })
     log('ciclo_ok', {
       vuelta: vueltas,
       productos: resultado.hallazgos.length,
       fallos: resultado.fallos.length,
+      publicados: pub.publicados,
+      duplicados: pub.duplicados,
+      erroresRedis: pub.errores.length,
       ms: resultado.milisegundos,
     })
   } catch (causa) {
