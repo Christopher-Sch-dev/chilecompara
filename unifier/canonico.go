@@ -107,22 +107,52 @@ func esAlmacenamiento(s string) bool {
 
 // separarGeneracion parte "16e" en generacion "16" y sufijo "e".
 // Con solo-digitos, "iPhone 16e" quedaba sin generacion y se confundia con "16".
+//
+// Se EXCLUYEN las redes moviles: "5G" y "4G" son conectividad, no generacion.
+// Medido con datos reales: "Galaxy S24 FE 5G" producia generacion "5" y
+// "Galaxy S20 FE" quedaba en "s20" -> sin generacion, asi que dos modelos
+// distintos del mismo FE no colapsaban entre tiendas.
 func separarGeneracion(token string) (gen string, sufijo string, ok bool) {
-	i := 0
+	// Se EXCLUYEN las redes moviles: "5g" y "4g" son conectividad, no generacion.
+	// Medido con datos reales: "Galaxy S24 FE 5G" producia generacion "5".
+	if token == "5g" || token == "4g" || token == "3g" || token == "lte" {
+		return "", "", false
+	}
+
+	// Prefijo de una letra antes del numero: "s24" -> "s" + "24", "a56" -> "a" + "56".
+	// Samsung y Xiaomi nombran asi. Sin esto, "Galaxy S24 FE" no extraia
+	// generacion y dos modelos distintos del mismo FE daban la misma clave.
+	inicio := 0
+	if len(token) > 1 && token[0] >= 'a' && token[0] <= 'z' {
+		inicio = 1
+	}
+
+	i := inicio
 	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
 		i++
 	}
-	if i == 0 || i > 2 {
+	if i == inicio || i-inicio > 2 {
 		return "", "", false
 	}
+	// el numero tiene que ir pegado al prefijo: "s24" si, "ss24" no
+	if i-inicio != len(token)-inicio && i+1 < len(token) && token[i] >= '0' && token[i] <= '9' {
+		return "", "", false
+	}
+
 	n := 0
-	for _, d := range token[:i] {
+	for _, d := range token[inicio:i] {
 		n = n*10 + int(d-'0')
 	}
 	if n < 1 || n > 99 {
 		return "", "", false
 	}
-	return token[:i], token[i:], true
+
+	resto := token[i:]
+	// "5g"/"4g" tambien entran como digitos+sufijo, por eso se revisa el sufijo
+	if resto == "g" && (n == 3 || n == 4 || n == 5) {
+		return "", "", false
+	}
+	return token[inicio:i], resto, true
 }
 
 // ExtraerCampos saca los cinco campos identificadores de un nombre de producto.
@@ -276,7 +306,7 @@ func main() {
 			select {
 			case n := <-consumido:
 				log("latido", map[string]any{
-					"uptime":    time.Since(inicio).Round(time.Second).String(),
+					"uptime":     time.Since(inicio).Round(time.Second).String(),
 					"consumidos": n,
 				})
 			default:

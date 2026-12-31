@@ -8,9 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -19,12 +22,54 @@ import (
 
 // Producto es un producto canonico con el precio de cada retailer.
 type Producto struct {
-	ID        string           `json:"id"`
-	Nombre    string           `json:"name"`
-	Marca     string           `json:"brand"`
-	Precios   map[string]int64 `json:"prices"`
-	MasBarato string           `json:"cheapest"`
-	Confianza float64          `json:"confidence"`
+	ID        string            `json:"id"`
+	Nombre    string            `json:"name"`
+	Marca     string            `json:"brand"`
+	Precios   map[string]int64  `json:"prices"`
+	URLs      map[string]string `json:"urls"`
+	MasBarato string            `json:"cheapest"`
+	Confianza float64           `json:"confidence"`
+}
+
+// Canonic guarda la forma que escribe el unifier en el hash `canonicos`.
+type Canonic struct {
+	Clave   string `json:"clave"`
+	Nombre  string `json:"nombre"`
+	Marca   string `json:"marca"`
+	Ofertas []struct {
+		Retailer string `json:"retailer"`
+		Precio   int64  `json:"precio"`
+		URL      string `json:"url"`
+	} `json:"ofertas"`
+	MasBarato int64 `json:"masBarato"`
+}
+
+// aProducto traduce la forma del unifier a la del contrato publico.
+//
+// `confidence` no es un numero inventado: es cuantas tiendas confirman el
+// producto sobre el total. Un producto en las 3 tiendas vale 1.0; uno en una
+// sola vale 0.33. Es la unica medida de confianza que los datos sostienen.
+func aProducto(c Canonic) Producto {
+	precios := make(map[string]int64, len(c.Ofertas))
+	urls := make(map[string]string, len(c.Ofertas))
+	for _, o := range c.Ofertas {
+		precios[o.Retailer] = o.Precio
+		urls[o.Retailer] = o.URL
+	}
+	confianza := 0.0
+	if len(c.Ofertas) > 0 {
+		confianza = float64(len(c.Ofertas)) / 3.0
+	}
+
+	return Producto{
+		ID:        c.Clave,
+		Nombre:    c.Nombre,
+		Marca:     c.Marca,
+		Precios:   precios,
+		URLs:      urls,
+		MasBarato: fmt.Sprintf("%d", c.MasBarato),
+		Confianza: math.Round(confianza*100) / 100,
+	}
 }
 
 func logJSON(msg string, extra map[string]any) {
@@ -59,7 +104,8 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
 
-	// Contrato fijo: array de productos. Vacio hasta que el unifier escriba.
+	// El contrato es un array de productos, pero el unifier escribe en un HASH
+	// (clave -> json), no en una clave string. Se recorre el hash y se traduce.
 	mux.HandleFunc("/api/products", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		ctx, cancelar := context.WithTimeout(r.Context(), 3*time.Second)
@@ -70,11 +116,51 @@ func main() {
 		// Si Redis no responde se devuelve la lista vacia igual:
 		// el portal no debe romperse porque el backend este arrancando.
 		if err := rdb.Ping(ctx).Err(); err == nil {
-			if datos, err := rdb.Get(ctx, "productos:canonicos").Bytes(); err == nil {
-				_ = json.Unmarshal(datos, &productos)
+			if plano, err := rdb.HGetAll(ctx, "canonicos").Result(); err == nil {
+				for _, cuerpo := range plano {
+					var c Canonic
+					if err := json.Unmarshal([]byte(cuerpo), &c); err != nil {
+						continue // una entrada corrupta no tumba el resto
+					}
+					productos = append(productos, aProducto(c))
+				}
 			}
 		}
+
+		// orden estable por precio ascendente: el mas barato primero
+		sort.Slice(productos, func(i, j int) bool {
+			var a, b int64
+			fmt.Sscan(productos[i].MasBarato, &a)
+			fmt.Sscan(productos[j].MasBarato, &b)
+			return a < b
+		})
+
 		_ = json.NewEncoder(w).Encode(productos)
+	})
+
+	// Un producto por clave, para la ficha del portal.
+	mux.HandleFunc("/api/products/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		clave := strings.TrimPrefix(r.URL.Path, "/api/products/")
+		if clave == "" {
+			http.NotFound(w, r)
+			return
+		}
+
+		ctx, cancelar := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancelar()
+
+		cuerpo, err := rdb.HGet(ctx, "canonicos", clave).Result()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		var c Canonic
+		if err := json.Unmarshal([]byte(cuerpo), &c); err != nil {
+			http.Error(w, `{"error":"entrada corrupta"}`, http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(aProducto(c))
 	})
 
 	srv := &http.Server{
