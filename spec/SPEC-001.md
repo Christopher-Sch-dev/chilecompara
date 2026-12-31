@@ -99,6 +99,10 @@ Scenario: Ripley trae offers como objeto, no array
 **THEN** los productos del mismo modelo físico producen la **misma clave canónica**
 **AND** la clave se construye desde atributos extraídos, no desde una lista de modelos
 **AND** un modelo nunca antes visto también produce una clave válida
+**AND** el algoritmo es **blocking + matching** (exacto primero, similitud como fallback)
+**AND** los tokens de specs que varían entre retailers (`48mp`, `6.1`, `oled`) **no entran** en la clave
+
+**Base:** la versión de clave exacta fue **refutada** por el paper arXiv:2611.19418v2 y por los datos reales de los tres sitios. Ver `referencias-auditorias/02-AUDITORIA-ADVERSARIAL.md` § REFUTACIÓN del algoritmo.
 
 ```gherkin
 Scenario: Mismo celular, tres nombres distintos
@@ -108,6 +112,15 @@ Scenario: Mismo celular, tres nombres distintos
   When se unifican
   Then los tres producen la misma clave canónica
   And el resultado tiene tres precios de tres retailers
+
+Scenario: Specs en el nombre no rompen la unificación
+  Given "IPHONE 16 128GB 48MP 6.1”"    (Ripley trae specs en el nombre)
+  And "iphone-16-128gb-48mp-6-1"        (Paris trae specs en el slug)
+  And "iPhone 16 128GB"                 (Falabella no trae specs)
+  When se unifican
+  Then las tres producen la misma clave canónica
+  And el token 48mp no forma parte de la clave
+  And el token 6.1 no forma parte de la clave
 
 Scenario: Producto nunca visto
   Given un celular que no aparece en ningún catálogo previo
@@ -126,6 +139,18 @@ Scenario: Palabras de retail no afectan la clave
   And "iPhone 16 128GB"
   When se unifican
   Then producen la misma clave canónica
+
+Scenario: Fallback por similitud cuando el hash no colisiona
+  Given dos nombres que no producen el mismo hash exacto
+  And sus tokens de modelo tienen similitud Jaccard mayor a 0.8
+  When se unifican
+  Then se agrupan bajo la misma clave
+  And la confianza queda registrada junto al producto
+
+Scenario: Similitud baja no agrupa
+  Given dos nombres con similitud Jaccard menor a 0.8
+  When se unifican
+  Then quedan como productos separados
 ```
 
 ### RF-5 — Persistencia en Redis

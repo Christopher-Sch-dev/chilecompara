@@ -1,88 +1,161 @@
 # .onyx/CONTEXT.md — ChileCompara
 
-> Capa local del agente. Estado real del proyecto, no aspiracional.
+> Capa local del agente. Estado real, no aspiracional.
+> **Actualizado tras la auditoría adversarial del 31 dic 2026.**
 
 ## Qué es
 
 Comparador de precios de smartphones (Chile) que scrapea **Falabella, Paris y Ripley en vivo**, unifica el mismo producto entre las tres tiendas y lo muestra en un portal. Todo con `docker compose up`.
 
-**Es un desafío técnico de Vecthor Labs.** 3 horas. No es el producto final — es la prueba.
+**Desafío técnico de Vecthor Labs.** El producto real, no un prototipo.
 
 ## Restricciones duras del enunciado
 
 1. Datos **reales**, contra sitios en vivo. Sin fixtures, sin hardcode, sin mocks.
-2. **Un contenedor por retailer** + uno por servicio + uno para Redis. No se combina nada.
+2. **Un contenedor por retailer** + uno por servicio + uno para Redis.
 3. **Redis es el único storage.** Con persistencia.
-4. Unificación **genérica**: debe reconocer un producto nunca visto. Hardcodear productos = fallar.
+4. Unificación **genérica**: debe reconocer un producto nunca visto.
 5. Portal: una tarjeta por producto canónico, precio por retailer, el más barato destacado.
-6. **TypeScript** en el componente que toca los sitios. **Go** en procesamiento/backend.
+6. **TypeScript** en el componente que toca sitios. **Go** en procesamiento/backend.
 
-## Estado del recon — VERIFICADO EN VIVO (31 dic 2026)
+---
 
-| Sitio | Método de extracción | Navegador |
+## DECISIONES VIGENTES
+
+### D-001 — Vía de extracción por sitio (REVISADA tras auditoría)
+
+| Sitio | Vía | Navegador | Base |
+|---|---|---|---|
+| **Falabella** | `/search?Ntt=` → JSON-LD `ItemList` | ❌ NO | curl 200, 48 productos, 2,3 MB |
+| **Paris** | `/search?q=` → DOM renderizado | ✅ **SÍ** | 0 productos sin JS vs 23 con JS |
+| **Ripley** | **sitemap → PDP** → JSON-LD | ❌ NO | `/search/` **prohibido por robots.txt** |
+
+**Por qué Ripley cambió:** `simple.ripley.cl/robots.txt` dice `Disallow: /search/` bajo `User-agent: *`. El diseño original violaba robots.txt. La PDP (`/iphone-16-128gb-...`) no está bajo `/search/` y devuelve JSON-LD con precio `949990`.
+
+**Descubrimiento de productos en Ripley:** `sitemap_ripley_productos_1P_1.xml` → 50.000 URLs, 327 celulares, ruta permitida.
+
+### D-002 — Stack de extracción
+
+- **TypeScript + fetch** → `falabella`, `ripley`
+- **TypeScript + Playwright** → `paris` (único que lo exige)
+- **Go** → `unifier`, `api`
+- **TypeScript + Vite** → `portal`
+
+### D-003 — Cloudflare en Falabella (RIESGO VIVO)
+
+**Medido:** la PDP de Falabella devuelve **403 con curl** (título `Cloudflare`, señales `captcha`/`blocked`). Con Playwright: **200, precio 1479990**.
+
+**Pero el listado (`/search`)** sí funciona con curl. **Por eso no necesitamos Playwright en Falabella.**
+
+**Riesgo declarado:** si Cloudflare sube a challenge interactivo, el listado también cae. Mitigación: fallback a Playwright (ya probado que pasa el challenge pasivo).
+
+### D-004 — Clave canónica (REFUTADA Y CORREGIDA)
+
+**Versión original (incorrecta):** `sha256(marca + tokens_ordenados + almacenamiento)`.
+
+**Por qué falla:** el paper arXiv:2611.19418v2 documenta el modo de falla exacto. Los nombres reales de nuestros 3 sitios lo confirman:
+
+```
+Ripley:    "IPHONE 16 128GB 48MP 6.1”"
+Paris:     "iphone-16-128gb-48mp-6-1"
+Falabella: "iPhone 16 128GB"
+```
+
+Los tokens `48mp` y `6.1”` están en dos sitios y **no en el tercero**. Un hash exacto **no colisiona**.
+
+**Versión corregida — blocking + matching (estructura del paper):**
+
+**Paso 1 — BLOCKING (exacto)**
+1. Normalizar: minúsculas, sin tildes, sin signos
+2. **Excluir tokens de specs que varían entre retailers**: `48mp`, `12mp`, `6.1`, `6.7`, `oled`, `amoled`, `5g`, `4g`
+3. Eliminar stopwords de retail: `nuevo|sellado|oferta|liberado|reacondicionado|cuotas`
+4. Extraer **marca** desde vocabulario cerrado (Apple, Samsung, Xiaomi, Motorola, Honor, Oppo, Realme, ZTE, Tecno)
+5. Extraer **almacenamiento** (`128gb`, `256gb`, `512gb`, `1tb`) y **RAM** (`8gb`, `12gb`)
+6. Extraer **modelo** = tokens restantes, **ordenados alfabéticamente**
+7. `clave = sha256(marca|modelo_ordenado|almacenamiento)`
+
+**Paso 2 — MATCHING (similitud, cuando el hash no colisiona)**
+- Jaccard sobre tokens del modelo, **umbral 0.8**
+- Si supera el umbral → misma clave
+- Guardar `confianza` junto al registro
+
+**Validación externa:** SoloTodo usa `pantalla / almacenamiento / RAM / conectividad` en su plantilla de ficha. Confirma que almacenamiento y RAM son discriminantes.
+
+**Test que desenmascara el error (obligatorio):**
+```
+"IPHONE 16 128GB 48MP 6.1”"  (Ripley)
+"iphone 16 128 GB"            (Paris)
+"iPhone 16 128GB"             (Falabella)
+→ las tres DEBEN colapsar en la misma clave
+```
+
+### D-005 — Colas con Redis Streams
+
+**Requisito:** no pedir todo de golpe ni saturar los sitios.
+
+| Elemento | Decisión | Base |
 |---|---|---|
-| Falabella | `ld+json` → `ItemList` (48 items) | **NO** |
-| **Paris** | **DOM renderizado** | **SÍ — Playwright** |
-| Ripley | `ld+json` → `@graph` → `Product` | **NO** |
+| Mecanismo | **Redis Streams** (`XADD`/`XREADGROUP`/`XACK`) | Doc oficial Redis |
+| Consumers | Un consumer group **por retailer** | Doc: múltiples consumers ven el mismo stream |
+| Rate limit | **1 request cada 1,5 s por dominio** | SparkProxy: 1-2 s es seguro en producción |
+| Concurrencia | **1 por dominio** | Nunca 3 retailers en paralelo al mismo host |
+| Backoff | 2 s → 4 s → 8 s, **máx 3 intentos** en `429`/`503` | RFC 9110 §15.5 |
+| Stream size | `MAXLEN ~ 1000` | Evita crecimiento sin límite |
+| Timeout request | 25 s | Medido: sitios responden en 0,2-2 s |
 
-**Evidencia completa en `referencias-auditorias/01-AUDITORIA-SITIOS.md`.**
+**No usar `Crawl-delay`** de robots.txt: WebScrapingAPI documenta que no está en el estándar y Google lo ignora. El delay lo implementamos nosotros.
 
-## Decisiones tomadas
+### D-006 — Persistencia
 
-### D-001 — Paris usa Playwright, los otros dos no
+Volumen **nombrado** `redis-data` (no bind mount) + `appendonly yes` + `appendfsync everysec`.
 
-**Por qué:** mismo `curl`, mismo UA. Falabella devuelve 48 productos en el HTML; Paris devuelve 253 divs vacíos y 0 productos. En navegador, Paris muestra 23 productos con precio. Medido, no supuesto.
+### D-007 — Health checks (extra declarado)
 
-**Consecuencia:** el nodo de Paris es el único que necesita Chromium (~300 MB de imagen). Los otros dos son HTTP puro.
+El enunciado no lo pide, pero dice *«levantado completo con un solo comando»*. Sin `depends_on: condition: service_healthy`, el unifier arranca antes que Redis y el primer ciclo falla.
 
-### D-002 — El stack de extracción
-
-- **TypeScript + Playwright** → nodo `paris` (es el único que lo exige).
-- **TypeScript + fetch puro** → nodos `falabella` y `ripley` (JSON-LD ya viene en el HTML).
-
-Esto cumple el requisito del stack (TS tocando sitios) **y** demuestra criterio: no metí un navegador donde no hacía falta.
-
-### D-003 — Go para el unificador y la API
-
-El unificador es el componente de procesamiento. Go por el requisito y por velocidad de concurrencia al cruzar ~90 productos de 3 fuentes.
-
-### D-004 — Clave canónica de unificación
-
-**Normalización + extracción de atributos, no diccionario de productos.**
-
-Pipeline:
-1. Normalizar: minúsculas, sin tildes, sin stopwords de retail (`nuevo`, `sellado`, `oferta`, `liberado`, `reacondicionado`, `cuotas`)
-2. Extraer **marca** desde vocabulario cerrado (Apple, Samsung, Xiaomi, Motorola, Honor, Oppo, Realme, ZTE, Tecno)
-3. Extraer **modelo** = tokens alfanuméricos restantes
-4. Extraer **almacenamiento** (`128gb`, `256gb`, `512gb`, `1tb`) y **RAM** (`8gb`, `12gb`)
-5. **Clave = hash(marca + modelo_ordenado + almacenamiento)**
-
-**Validación externa:** el `short_description_template` de SoloTodo usa exactamente estos atributos (pantalla, almacenamiento, RAM, conectividad). Ver `referencias-auditorias/01-AUDITORIA-SITIOS.md`.
-
-**Por qué cumple "producto nunca visto":** no hay lista. Hay un algoritmo que procesa cualquier string. Un modelo que aparezca mañana en los tres sitios colapsa a la misma clave sin tocar código.
-
-### D-005 — Qué precio mostrar cuando hay varios
+### D-008 — Qué precio mostrar cuando hay varios
 
 - Falabella: `offers` es **array** → tomar el **mínimo**.
-- Ripley: `offer.price` (actual) y `priceSpecification` (lista) → mostrar el actual, lista como referencia.
-- Paris: precio del DOM.
+- Ripley: `offers.price` (actual) y `priceSpecification` (lista) → mostrar actual, lista como referencia.
+- Paris: precio del texto de la PDP.
+
+---
+
+## robots.txt — VERIFICADO EN VIVO
+
+| Sitio | Regla | Estado |
+|---|---|---|
+| **falabella.com** | `User-agent: * Disallow:` (vacío) | ✅ Todo permitido. 8 sitemaps declarados |
+| **paris.cl** | `User-agent: * Disallow:` (vacío) | ✅ Todo permitido |
+| **simple.ripley.cl** | `Disallow: /search/` | ⚠️ **Búsqueda prohibida.** Sitemap permitido |
+
+**Consecuencia legal:** ningún scraper usa una ruta prohibida.
+
+---
 
 ## Riesgos abiertos
 
 | Riesgo | Estado |
 |---|---|
-| Paris tarda en hidratar | Medido ~3-5 s. Usar `waitForSelector` del card, no `networkidle` |
-| Anti-bot en requests repetidos | No apareció en el primer request. Añadir delay + UA real |
-| Falsos positivos en unificación | Mitigar con threshold de similitud y mostrar confianza |
-| Redis sin AOF | Configurar `appendonly yes` desde el inicio |
+| Cloudflare escala a challenge interactivo en Falabella | **VIVO.** Fallback: Playwright (probado) |
+| Paris tarda en hidratar | Medido 3,5 s. `waitForSelector`, nunca `networkidle` |
+| Umbral Jaccard 0.8 no validado con datos reales | **INFERENCIA.** Se ajusta en Fase 5 |
+| Sitemaps cambian de estructura | Riesgo bajo. Fallback: listado |
+| Falsos positivos en unificación | Mitigado con confianza guardada |
+
+---
 
 ## Lo que NO se hace
 
-- No se soportan categorías fuera de smartphones.
-- No hay auth, usuarios ni multi-tenancy.
-- No hay deploy a la nube.
-- No se copia código de los repos de GitHub encontrados (son ⭐0, sin tests, y no cubren el alcance).
+- No se soportan categorías fuera de smartphones
+- No hay auth, usuarios ni multi-tenancy
+- No hay deploy a la nube
+- No hay CI/CD
+- No se copia código de repos ⭐0 encontrados en GitHub
+- **No se scrapea ninguna ruta prohibida por robots.txt**
+
+---
 
 ## Próximo paso
 
-Spec + Gherkin antes de escribir la primera línea de código.
+Construir Fase 1 (esqueleto + Redis), siguiendo `PLAN.md`.
