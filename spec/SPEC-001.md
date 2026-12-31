@@ -134,12 +134,40 @@ Scenario: Palabras de retail no afectan la clave
 **WHEN** escribe en Redis
 **THEN** los datos sobreviven a un reinicio del contenedor
 **AND** Redis es el único almacenamiento del sistema
+**AND** la persistencia se implementa con **volumen nombrado** (`redis-data`), no bind mount
+**AND** Redis corre con `appendonly yes` y `appendfsync everysec`
 
 ```gherkin
 Scenario: Persistencia sobrevive reinicio
   Given el sistema corrió un ciclo de extracción
   When se reinicia el contenedor de Redis
   Then los productos siguen disponibles
+
+Scenario: Redis es el único almacenamiento
+  Given docker-compose.yml
+  When se inspeccionan los servicios
+  Then solo el servicio redis declara volumen de datos
+  And ningún otro servicio escribe a disco persistente
+
+Scenario: Configuración de persistencia explícita
+  Given la configuración de Redis
+  When se inspecciona
+  Then appendonly está en yes
+  And existe un volumen nombrado redis-data montado en /data
+
+Scenario: Retailer caído no tumba el sistema
+  Given los tres scrapers corriendo
+  When uno de ellos falla o devuelve cero productos
+  Then el unificador procesa los otros dos
+  And el portal sigue mostrando productos
+  And el sistema registra qué fuente falló
+
+Scenario: Producto presente en un solo retailer
+  Given un producto que solo existe en Ripley
+  When se muestra en el portal
+  Then aparece como una tarjeta con un precio
+  And ese precio se marca como el más barato
+  And no se inventan precios de los otros retailers
 ```
 
 ### RF-6 — Orquestación con un solo comando
@@ -186,6 +214,46 @@ Scenario: El más barato se destaca
   Given una tarjeta con precios de tres retailers
   When se renderiza
   Then el retailer con menor precio tiene marca visual distinta
+
+Scenario: Producto en un solo retailer
+  Given un producto que solo tiene precio en Ripley
+  When se renderiza su tarjeta
+  Then muestra un solo precio
+  And ese retailer se marca como el más barato
+  And los otros retailers no aparecen con precio inventado
+```
+
+### RF-8 — El entregable
+
+**GIVEN** el sistema funcionando
+**WHEN** se prepara la entrega
+**THEN** el repositorio está en GitHub con el código completo
+**AND** si es privado, `@dietkrause` tiene acceso de lectura **antes de la hora límite**
+**AND** existe un video de menos de 1 minuto
+**AND** el README contiene los 5 puntos que el enunciado exige
+
+```gherkin
+Scenario: README autosuficiente
+  Given el README.md del repositorio
+  When alguien lo lee sin ver el código
+  Then entiende qué hace el proyecto
+  And ve un diagrama Mermaid con nodos y flujo de datos
+  And sabe cómo levantarlo con un solo comando
+  And conoce las decisiones tomadas y su porqué
+  And conoce las limitaciones del sistema
+
+Scenario: Acceso al repositorio
+  Given el repositorio es privado
+  When se entrega la solución
+  Then el usuario dietkrause tiene permiso de lectura
+  And el permiso fue otorgado antes del cierre del plazo
+
+Scenario: Video de la solución
+  Given el sistema corriendo con docker compose up
+  When se graba el video
+  Then dura menos de 60 segundos
+  And muestra el comando de arranque
+  And muestra el portal con productos unificados y precios por retailer
 ```
 
 ---
