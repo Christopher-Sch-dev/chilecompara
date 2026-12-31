@@ -24,3 +24,7 @@ mutants.out/
 # sistema
 .DS_Store
 *.log
+
+# binarios compilados de go
+unifier/unifier
+api/api
