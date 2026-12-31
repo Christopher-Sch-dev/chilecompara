@@ -59,15 +59,26 @@ Fallaba porque **una lista negra nunca está completa**: el slug de Paris parte 
 
 **v3 (probada, 7/7 + 7/7):** lista **blanca** — retener solo los 5 campos que identifican.
 
+**v3.1 (corregida con DATOS REALES de Paris):** la generación puede venir **pegada a su sufijo** — `16e`, `16s`, `5c`. Con regex de dígitos puros, `iPhone 16e` quedaba con generación vacía y `iPhone 16` también, **perdiendo la distinción**. Detectado al scrapear Paris de verdad (10,2 s, 5 productos), no en el papel.
+
 ```
 clave = sha256(marca | linea | generacion | sufijo | almacenamiento)[:16]
 
 marca:   apple|samsung|xiaomi|motorola|honor|oppo|realme|zte|tecno
          (si no aparece, inferir desde la linea)
 linea:   iphone|galaxy|redmi|poco|moto|pixel|note|edge|find|reno|magic
-gen:     primer numero 1-99 de 1-2 digitos tras la linea
-sufijo:  pro|max|ultra|plus|fe|mini|lite|se (ordenados)
+gen:     numero 1-99 de 1-2 digitos, INCLUSO pegado a sufijo: 16e, 16s, 5c
+sufijo:  pro|max|ultra|plus|fe|mini|lite|se|e|s|c|x|r|t|air|fold|flip (ordenados)
 almac:   64gb|128gb|256gb|512gb|1tb  (pegar "128 GB" antes de buscar)
+```
+
+**Probado con 4 productos reales de Paris:**
+
+```
+iPhone 16e 128GB 6.1" Negro      -> apple|iphone|16|e|128gb
+iPhone 16 128GB Ultramarino      -> apple|iphone|16||128gb        ← DISTINTO
+iPhone 18 Pro Max 256GB Burdeo   -> apple|iphone|18|max-pro|256gb
+iPhone 16 Plus 128GB Negro       -> apple|iphone|16|plus|128gb
 ```
 
 **Todo lo demás se descarta por construcción.** No hace falta lista negra.
