@@ -1,0 +1,278 @@
+// rol: unifica productos de los 3 retailers bajo una clave canonica comun.
+//
+// El algoritmo es de lista BLANCA: se retienen solo los campos que identifican
+// el modelo (marca, linea, generacion, sufijo, almacenamiento) y todo lo demas
+// se descarta por construccion. Una lista negra de tokens que varian entre
+// retailers nunca esta completa — Paris parte "6.1" en "6" y "1" en su slug.
+//
+// Ver .onyx/CONTEXT.md D-004 v3.1 para el historial de las dos versiones que
+// fueron refutadas antes de llegar a esta.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+// Las cinco claves del vocabulario cerrado. Si no esta aca, no se reconoce.
+
+var marcas = map[string]bool{
+	"apple": true, "samsung": true, "xiaomi": true, "motorola": true,
+	"honor": true, "oppo": true, "realme": true, "zte": true, "tecno": true,
+	"google": true, "huawei": true, "nokia": true, "sony": true,
+}
+
+var lineas = []string{
+	"iphone", "galaxy", "redmi", "poco", "moto", "pixel",
+	"note", "edge", "find", "reno", "magic", "nova", "xperia",
+}
+
+// Cuando el nombre no trae la marca pero si la linea, la marca se infiere.
+var lineaAMarca = map[string]string{
+	"iphone": "apple", "galaxy": "samsung", "redmi": "xiaomi", "poco": "xiaomi",
+	"moto": "motorola", "pixel": "google", "magic": "honor", "find": "oppo",
+	"reno": "oppo", "nova": "huawei", "xperia": "sony",
+}
+
+// Sufijos que distinguen modelos de la misma generacion.
+// "iPhone 16e" y "iPhone 16" son productos distintos.
+var sufijos = map[string]bool{
+	"pro": true, "max": true, "ultra": true, "plus": true, "fe": true,
+	"mini": true, "lite": true, "se": true, "e": true, "s": true, "c": true,
+	"x": true, "r": true, "t": true, "air": true, "fold": true, "flip": true,
+	"neo": true, "prime": true,
+}
+
+// CamposProducto son los cinco datos que identifican un modelo.
+type CamposProducto struct {
+	Marca          string
+	Linea          string
+	Generacion     string
+	Sufijos        []string
+	Almacenamiento string
+}
+
+// normalizar pasa a minusculas, quita tildes y signos, y pega numero con unidad.
+func normalizar(texto string) []string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(texto) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		default:
+			b.WriteRune(' ')
+		}
+	}
+	// "128 GB" -> "128gb": los sitios lo escriben de las dos formas
+	campo := strings.Fields(b.String())
+	for i := 0; i < len(campo)-1; i++ {
+		u := campo[i+1]
+		if u == "gb" || u == "tb" {
+			if len(campo[i]) >= 2 && len(campo[i]) <= 4 && esNumero(campo[i]) {
+				campo[i] = campo[i] + u
+				campo = append(campo[:i+1], campo[i+2:]...)
+			}
+		}
+	}
+	return campo
+}
+
+func esNumero(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// esAlmacenamiento reconoce 64gb, 128gb, 256gb, 512gb, 1tb, 2tb.
+func esAlmacenamiento(s string) bool {
+	switch s {
+	case "64gb", "128gb", "256gb", "512gb", "1tb", "2tb":
+		return true
+	}
+	return false
+}
+
+// separarGeneracion parte "16e" en generacion "16" y sufijo "e".
+// Con solo-digitos, "iPhone 16e" quedaba sin generacion y se confundia con "16".
+func separarGeneracion(token string) (gen string, sufijo string, ok bool) {
+	i := 0
+	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+		i++
+	}
+	if i == 0 || i > 2 {
+		return "", "", false
+	}
+	n := 0
+	for _, d := range token[:i] {
+		n = n*10 + int(d-'0')
+	}
+	if n < 1 || n > 99 {
+		return "", "", false
+	}
+	return token[:i], token[i:], true
+}
+
+// ExtraerCampos saca los cinco campos identificadores de un nombre de producto.
+func ExtraerCampos(nombre string) CamposProducto {
+	tokens := normalizar(nombre)
+
+	c := CamposProducto{}
+
+	for _, l := range lineas {
+		if contiene(tokens, l) {
+			c.Linea = l
+			break
+		}
+	}
+	for _, t := range tokens {
+		if marcas[t] {
+			c.Marca = t
+			break
+		}
+	}
+	if c.Marca == "" && c.Linea != "" {
+		c.Marca = lineaAMarca[c.Linea]
+	}
+	for _, t := range tokens {
+		if esAlmacenamiento(t) {
+			c.Almacenamiento = t
+			break
+		}
+	}
+
+	sufijoPegado := ""
+	if c.Linea != "" {
+		desde := indice(tokens, c.Linea) + 1
+		for _, t := range tokens[desde:min(desde+5, len(tokens))] {
+			if gen, suf, ok := separarGeneracion(t); ok {
+				c.Generacion = gen
+				sufijoPegado = suf
+				break
+			}
+		}
+	}
+
+	vistos := map[string]bool{}
+	if sufijos[sufijoPegado] {
+		c.Sufijos = append(c.Sufijos, sufijoPegado)
+		vistos[sufijoPegado] = true
+	}
+	for _, t := range tokens {
+		if sufijos[t] && !vistos[t] {
+			c.Sufijos = append(c.Sufijos, t)
+			vistos[t] = true
+		}
+	}
+	ordenar(c.Sufijos)
+
+	return c
+}
+
+// ClaveCanonica devuelve la parte estable de la clave, sin hashear.
+// Se expone aparte del hash para poder testearla y leerla en los logs.
+func ClaveCanonica(nombre string) string {
+	c := ExtraerCampos(nombre)
+	return strings.Join([]string{
+		c.Marca, c.Linea, c.Generacion, strings.Join(c.Sufijos, "-"), c.Almacenamiento,
+	}, "|")
+}
+
+// HashCanonico devuelve los primeros 16 hex del sha256 de la clave canonica.
+func HashCanonico(nombre string) string {
+	suma := sha256.Sum256([]byte(ClaveCanonica(nombre)))
+	return hex.EncodeToString(suma[:])[:16]
+}
+
+func contiene(xs []string, buscado string) bool { return indice(xs, buscado) >= 0 }
+
+func indice(xs []string, buscado string) int {
+	for i, x := range xs {
+		if x == buscado {
+			return i
+		}
+	}
+	return -1
+}
+
+func ordenar(xs []string) {
+	for i := 1; i < len(xs); i++ {
+		for j := i; j > 0 && xs[j] < xs[j-1]; j-- {
+			xs[j], xs[j-1] = xs[j-1], xs[j]
+		}
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// log emite una linea JSON al stdout.
+func log(msg string, extra map[string]any) {
+	campos := `"ts":"` + time.Now().UTC().Format(time.RFC3339) + `","servicio":"unifier","msg":"` + msg + `"`
+	for k, v := range extra {
+		campos += fmt.Sprintf(`,"%s":%q`, k, fmt.Sprint(v))
+	}
+	fmt.Println("{" + campos + "}")
+}
+
+func main() {
+	soloSalud := flag.Bool("health", false, "verifica que el proceso responde y sale")
+	flag.Parse()
+
+	if *soloSalud {
+		fmt.Println(`{"status":"ok"}`)
+		return
+	}
+
+	inicio := time.Now()
+
+	url := os.Getenv("REDIS_URL")
+	if url == "" {
+		url = "redis://localhost:6379"
+	}
+	opts, err := redis.ParseURL(url)
+	if err != nil {
+		log("redis_url_invalida", map[string]any{"error": err.Error()})
+		os.Exit(1)
+	}
+	rdb := redis.NewClient(opts)
+	ctx := context.Background()
+
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log("redis_sin_respuesta", map[string]any{"error": err.Error()})
+		os.Exit(1)
+	}
+	log("conectado", map[string]any{"redis": url})
+
+	// En Fase 5 esto pasa a consumir los streams y escribir productos canonicos.
+	salir := make(chan os.Signal, 1)
+	signal.Notify(salir, syscall.SIGINT, syscall.SIGTERM)
+
+	tick := time.NewTicker(30 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			log("latido", map[string]any{"uptime": time.Since(inicio).Round(time.Second).String()})
+		case <-salir:
+			log("deteniendo", nil)
+			return
+		}
+	}
+}

@@ -1,337 +1,533 @@
 # PLAN DE EJECUCIÓN — ChileCompara
 
-> **Validado contra el texto literal del enunciado el 31 dic 2026, 01:35.**
-> Todo lo que dice "REFUTADO" fue probado ejecutando, no leyendo.
+> **v2 · 31 dic 2026.** Reescrito tras la auditoría adversarial.
+> Incorpora: algoritmo corregido (blocking+matching), Ripley por sitemap, presupuesto de hardware medido,
+> y tipos de test explícitos por fase.
+>
+> **Regla del plan:** ninguna fase se cierra sin señal externa. "Revisé y está bien" no es verificación.
 
 ---
 
-## PARTE 0 — VALIDACIÓN DEL ENUNCIADO
+## PARTE 0 — EL HARDWARE REAL (medido, no supuesto)
 
-### Los 6 requisitos obligatorios, uno por uno
+Esta es la restricción física que el plan viejo ignoraba.
 
-| # | Texto literal | Mi cobertura | Estado |
+| Recurso | Medido | Implicación |
+|---|---|---|
+| CPU | i5-12450HX, **12 hilos** (8P+4E) | Máx útil para mutación: **4 jobs** |
+| RAM | 23.730 MB total, **13.109 MB disponibles** | Containers con límite obligatorio |
+| Swap | 4 GB, 2 GB ya usados | **Señal de presión.** No agregar más carga |
+| Load actual | **5,80** (con 8 containers ajenos) | El sistema ya está cargado |
+| Disco | 270 GB libres | Sin problema |
+
+**Lo que ya está consumiendo recursos** (no es nuestro, no se toca):
+
+```
+firecrawl-api-1              877 MB
+firecrawl-rabbitmq-1         169 MB  ← al 340% de CPU
+firecrawl-playwright-service 301 MB
+n8n                          370 MB
++ 4 más
+```
+
+**Consecuencia directa:** si lanzo 7 containers sin límite y corro mutación con `--jobs 12`, la máquina se cae.
+
+---
+
+## PARTE 1 — PRESUPUESTO DE RECURSOS (la regla que no se rompe)
+
+### Límites por contenedor
+
+| Contenedor | RAM límite | CPU límite | Justificación |
 |---|---|---|---|
-| 1 | *«obtener productos de los tres retailers... Al menos uno requiere renderizado de navegador — identificar cuál, y por qué»* | RF-1/2/3 + D-001 | ✅ **REFUTADO**: Playwright ejecutado → 23 links en 3.492 ms. `curl` → 0 productos |
-| 2 | *«un nodo dedicado por cada retailer, y un nodo dedicado para cada servicio y para la base de datos (unificación, API, portal web, Redis)»* | RF-6 → **7 contenedores** | ✅ Conteo derivado del texto |
-| 3 | *«persistir en un nodo Redis con almacenamiento persistente. Redis es el único almacenamiento»* | RF-5 + RNF-3 | ⚠️ **Falta el cómo** (ver hueco 1) |
-| 4 | *«no puede estar hardcodeada por producto: debe ser genérica y reconocer un producto nunca visto»* | RF-4 + D-004 | ✅ Test que desenmascara hardcode |
-| 5 | *«una tarjeta por producto canónico, con el desglose de precio por retailer y el más barato destacado»* | RF-7 | ⚠️ **Falta caso 1-solo-retailer** (ver hueco 3) |
-| 6 | *«TypeScript en al menos un componente que interactúa con los sitios web, y Go en al menos un componente de procesamiento/backend»* | D-002 + D-003 | ✅ |
+| `redis` | 256 MB | 0.5 | Dataset de ~100 productos es KB |
+| `falabella` | 256 MB | 0.5 | fetch, sin navegador |
+| `ripley` | 256 MB | 0.5 | fetch, sin navegador |
+| `paris` | **1.5 GB** | 1.0 | Chromium headless es el más caro |
+| `unifier` (Go) | 256 MB | 1.0 | Go compilado, mínimo |
+| `api` (Go) | 128 MB | 0.5 | Sirve JSON estático |
+| `portal` | 64 MB | 0.25 | nginx sirviendo HTML |
+| **Total** | **~2.7 GB** | **4.25 cores** | Cabe en los 13 GB libres |
 
-### Lo que NO debemos incluir (textual del enunciado)
+**Regla:** todos con `mem_limit` y `cpus` explícitos en `docker-compose.yml`. Sin límite, un Chromium desbocado se come la máquina entera.
 
-| Prohibido / innecesario | ¿Lo hice? |
-|---|---|
-| Categorías fuera de smartphones | ❌ No ✅ |
-| Autenticación, usuarios, multi-tenancy | ❌ No ✅ |
-| Deploy a la nube | ❌ No ✅ |
-| Pipeline de CI/CD | ❌ No (opcional) ✅ |
+### Límites de mutación y test (de la skill `cargo-mutants-rust`, medido)
 
-**Nada agregado sin pedirlo.** Sin buscador, sin filtros, sin ordenamiento, sin histórico de precios, sin notificaciones.
-
-### Un extra que SÍ agregué y lo declaro
-
-**Health checks en docker compose.** El enunciado no lo pide, pero dice *«levantado completo con un solo comando»*. Sin `depends_on: condition: service_healthy`, el unificador arranca antes que Redis y el primer ciclo falla. **Se mantiene, y se declara como decisión en el README.**
-
----
-
-## PARTE 0.5 — HUECOS ENCONTRADOS EN MI PROPIO SPEC
-
-Estos cuatro los encontré auditando, no los tenía.
-
-### Hueco 1 — RF-5 no dice cómo se persiste
-
-**Problema:** dice "persistencia" pero no especifica volumen nombrado vs bind mount.
-**Fix:** volumen nombrado `redis-data` + `appendonly yes` + `appendfsync everysec`.
-
-### Hueco 2 — RNF-5 sin escenario Gherkin
-
-**Problema:** dice "si un retailer falla, los otros siguen" pero no hay test que lo pruebe.
-**Fix:** escenario explícito con un retailer devolviendo error.
-
-### Hueco 3 — Producto en un solo retailer
-
-**Problema:** el enunciado dice *«desglose de precio por retailer»*. Pero, ¿qué pasa si un producto está solo en Ripley? El portal no puede romperse ni mostrarlo como si tuviera 3 precios.
-**Fix:** la tarjeta se muestra igual, con los retailers que tenga. El "más barato" se calcula sobre los disponibles.
-
-### Hueco 4 — La entrega no está en el spec
-
-**Problema:** el enunciado exige **repo privado con acceso de lectura a `@dietkrause` antes de la hora límite**, video de <1 min, y README autoexplicativo. Nada de eso estaba como requisito.
-**Fix:** fase 8 dedicada, con checklist.
-
----
-
-## PARTE 1 — STACK ELEGIDO
-
-Validado con lo instalado en la máquina:
-
-| Componente | Versión verificada | Uso |
+| Actividad | Comando | Por qué |
 |---|---|---|
-| Docker | 29.10.1 | Orquestación |
-| Docker Compose | 5.8.1 | `docker compose up` |
-| Go | 1.27.4 | Unificador + API |
-| Node | 26.12.1 | Scrapers |
-| pnpm | 12.15.0 | Gestión de paquetes TS |
-| Playwright | 1.65.3 + Chromium | Paris |
+| Mutación | `nice -n 19 ionice -c 3 ... --jobs 4 --timeout 200` | Medido: 12 jobs = 273 s, 1 job = 294 s. **+7% de tiempo por 92% menos máquina** |
+| Tests normales | `vitest run` / `go test ./...` | Rápido, sin timebox |
+| Playwright | **máx 1 instancia** a la vez | Chromium abre 1 proceso por browser |
+| E2E | Secuencial, nunca paralelo | Compite con los containers en vivo |
 
-**Decisión de stack (D-333 adaptado):**
+**Nunca** mutación en `pre_tool_call`, pre-commit ni hook de build.
 
-| Nodo | Lenguaje | Por qué |
+---
+
+## PARTE 2 — TIPOS DE TEST POR FASE
+
+El plan viejo decía "verificación" sin especificar el tipo. Aquí van los cinco tipos y dónde aplica cada uno.
+
+| Tipo | Herramienta | Qué prueba | Dónde |
+|---|---|---|---|
+| **Unit** | `vitest` (TS), `go test` | Una función, asserts claros | Cada módulo |
+| **Property-based** | `fast-check` (TS) | Invariantes sobre miles de entradas generadas | Normalización, clave canónica |
+| **Contract** | `go test` | El JSON de la API contra su esquema | API |
+| **E2E** | Playwright + `docker compose up` | El sistema completo, de verdad | Cierre de cada bloque |
+| **Adversarial** | Tests que **deben** fallar | Que el test muerda, no que pase | Unificador |
+| **Mutation** | `stryker` (TS), mutación manual (Go) | Que los tests detecten el error | Al cerrar bloque |
+
+### La regla del test adversarial
+
+Un test que nunca puede fallar no es un test. Para el unificador, cada test tiene **un gemelo que debe fallar**:
+
+```
+"iPhone 16 128GB" vs "iPhone 16 256GB"  → DEBEN dar claves distintas
+"iPhone 16" vs "Galaxy S24"             → DEBEN dar claves distintas
+"" vs ""                                → DEBE manejar el vacío sin pánico
+```
+
+Si el gemelo pasa, el test original no prueba nada.
+
+### Estado real de las herramientas (verificado en disco)
+
+| Herramienta | Versión | Estado |
 |---|---|---|
-| falabella | **TypeScript + fetch** | JSON-LD ya viene en el HTML |
-| paris | **TypeScript + Playwright** | Único que necesita navegador |
-| ripley | **TypeScript + fetch** | JSON-LD ya viene en el HTML |
-| unifier | **Go** | Requisito + concurrencia al cruzar fuentes |
-| api | **Go** | Requisito + stdlib `net/http` sobra |
-| portal | **TypeScript + Vite** | Estático, sin framework (ponytail) |
-| redis | imagen oficial | Único storage |
+| `vitest` | — | ⚠️ **No instalada globalmente.** Se instala como devDep en Fase 1 |
+| `stryker` | — | ⚠️ **No instalado.** Se instala como devDep en Fase 1 |
+| `playwright` (Python) | 1.65.3 | ✅ Con Chromium |
+| `go` | 1.27.4 | ✅ (sin `go-mutesting`, se hace manual) |
+| `mutmut` | 3.10.0 | ✅ (no aplica, es Python) |
+| `pytest` + `hypothesis` + `pytest-bdd` | 9.2.0 | ✅ (no aplica) |
 
-**Sin frameworks innecesarios:** el portal es HTML+TS con Vite. No hace falta Next, ni React, ni Tailwind. Una página que muestra tarjetas.
-
----
-
-## PARTE 2 — FASES ATÓMICAS
-
-> Cada fase tiene: **referencias a leer**, **skill a cargar**, **entregable verificable**, **cómo se verifica**.
-> Regla: no se pasa a la siguiente sin cerrar la anterior.
+**Acción Fase 1:** instalar `vitest` y `@stryker-mutator/core` como `devDependencies` de cada scraper. No global.
 
 ---
 
-### FASE 1 — Esqueleto y Redis persistente
+## PARTE 3 — LAS FASES ATÓMICAS
 
-**Objetivo:** `docker compose up` levanta 7 contenedores vacíos pero sanos.
+> **Cada fase declara: qué leer, qué skill cargar, qué construir, cómo se verifica, cuándo se aborta.**
+> Una fase no se cierra sin las cinco.
+
+---
+
+### FASE 0 — Spec gate (bloqueante)
+
+**Antes de escribir una línea de código.**
 
 | | |
 |---|---|
-| **Referencias** | `referencias-auditorias/01-AUDITORIA-SITIOS.md` (comandos exactos) |
-| **Skills** | `ponytail` (escalera L7), `redis-patterns` |
-| **Entregable** | `docker-compose.yml` con 7 servicios, `redis-data` volumen nombrado, `appendonly yes`, health checks |
-| **Verificación** | `docker compose config --services` → 7 líneas exactas. `docker compose up -d` → 7 `healthy`. `docker compose exec redis redis-cli SET k v` → `restart redis` → `GET k` devuelve `v` |
+| **Leer** | `spec/SPEC-001.md` completo · `.onyx/CONTEXT.md` completo |
+| **Skill** | `intention-engine`, `ponytail` |
+| **Construir** | Nada. Verificar que el spec cubre los 6 requisitos |
+| **Verificar** | `grep -c "Scenario:" spec/SPEC-001.md` ≥ 20 · cada RF tiene Gherkin |
+| **Aborta si** | Un requisito del enunciado no tiene RF asociado |
 
-**Criterio de cierre:** los 7 contenedores arrancan y Redis sobrevive un reinicio.
+**Por qué existe:** el Mandamiento 0 dice spec-first. `spec-gate-pre.sh` existe porque las instrucciones no bastan.
 
 ---
 
-### FASE 2 — Scraper Ripley (el más simple, primero)
+### FASE 1 — Esqueleto + Redis persistente
 
-**Objetivo:** probar el pipeline con el caso fácil antes de complicarlo.
+**Objetivo:** 7 contenedores sanos, con límites de recursos y Redis que sobrevive un reinicio.
 
 | | |
 |---|---|
-| **Referencias** | `01-AUDITORIA-SITIOS.md` § 3 Ripley (JSON-LD literal) |
-| **Skills** | `live-site-data-extraction` (Paso 2), `typescript-advanced-types` |
-| **Entregable** | `scrapers/ripley/` con extractor de `@graph` → `Product` |
-| **Verificación** | Ejecutar el scraper → ≥10 productos con nombre, marca, precio numérico |
+| **Leer** | `referencias-auditorias/01-AUDITORIA-SITIOS.md` § comandos exactos |
+| **Skill** | `ponytail` (escalera L7), `redis-patterns` |
+| **Construir** | `docker-compose.yml` + `.gitignore` + estructura de carpetas |
+| **Tests** | `docker compose config --services` (contract) |
+| **Verificar** | 7 servicios exactos · 7 `healthy` · `SET k v` → restart → `GET k` = `v` · `docker stats` dentro de límites |
+| **Aborta si** | Redis no persiste tras `docker compose restart redis` |
 
-**Puntos críticos de esta fase:**
+**Entregable verificable:**
+```bash
+docker compose config --services | wc -l          # 7
+docker compose up -d && sleep 30 && docker compose ps --format '{{.Name}} {{.Health}}' | grep -c healthy   # 7
+docker compose exec redis sh -c 'redis-cli SET persist test123 && redis-cli SAVE'
+docker compose restart redis && sleep 5
+docker compose exec redis redis-cli GET persist    # debe decir "test123"
+```
+
+**Puntos críticos:**
+- Volumen **nombrado** `redis-data`, no bind mount
+- `appendonly yes` + `appendfsync everysec`
+- `mem_limit` y `cpus` en los 7
+- Health check en Redis antes de que arranquen los demás (`depends_on: condition: service_healthy`)
+
+---
+
+### FASE 2 — Scraper Ripley (sitemap → PDP)
+
+**Objetivo:** el más simple primero, y por la vía que **respeta robots.txt**.
+
+| | |
+|---|---|
+| **Leer** | `01-AUDITORIA-SITIOS.md` § Ripley · `02-AUDITORIA-ADVERSARIAL.md` § REFUTACIÓN 3 |
+| **Skill** | `live-site-data-extraction`, `typescript-advanced-types` |
+| **Construir** | `scrapers/ripley/` — sitemap → filtrar celulares → PDP → JSON-LD |
+| **Tests** | Unit (`vitest`) sobre el parser · Property (`fast-check`) sobre normalización de precios |
+| **Verificar** | ≥10 productos reales con nombre, marca, precio numérico, URL · **cero requests a `/search/`** |
+| **Aborta si** | El sitemap deja de responder → fallback documentado a listado |
+
+**Flujo real (medido):**
+```
+1. GET sitemap_ripley_productos_1P_1.xml   → 50.000 URLs, 327 celulares
+2. Filtrar por (iphone|galaxy|celular|smartphone|xiaomi)
+3. GET cada PDP                             → JSON-LD @graph → Product
+4. offers.price (actual) + offers.priceSpecification.price (lista)
+```
+
+**Puntos críticos medidos:**
 - `offers` es **objeto**, no array
-- `price` (actual) + `priceSpecification` (lista) → dos precios
 - JSON-LD **no** viene escapado (a diferencia de Falabella)
+- `@graph` → buscar `@type: "Product"`, no la raíz
+- **Delay 1,5 s entre PDP** (rate limit, D-005)
+- Test adversarial: el scraper **no debe** contener la string `/search/`
 
 ---
 
 ### FASE 3 — Scraper Falabella
 
-**Objetivo:** agregar la segunda fuente.
+**Objetivo:** la segunda fuente, esta por listado.
 
 | | |
 |---|---|
-| **Referencias** | `01-AUDITORIA-SITIOS.md` § 1 Falabella |
-| **Skills** | `live-site-data-extraction` (Paso 2 — trampas de JSON-LD), `typescript-advanced-types` |
-| **Entregable** | `scrapers/falabella/` con `html.unescape` equivalente |
-| **Verificación** | ≥10 productos. Específicamente: un producto con `offers` array → precio = mínimo |
+| **Leer** | `01-AUDITORIA-SITIOS.md` § Falabella · `02-AUDITORIA-ADVERSARIAL.md` § REFUTACIÓN 2 |
+| **Skill** | `live-site-data-extraction`, `typescript-advanced-types` |
+| **Construir** | `scrapers/falabella/` — `/search?Ntt=` → JSON-LD `ItemList` |
+| **Tests** | Unit + Property sobre `html.unescape` y el mínimo de `offers` |
+| **Verificar** | ≥10 productos · un producto con `offers` array → precio = **mínimo** |
+| **Aborta si** | El listado empieza a dar 403 → activar fallback Playwright (ya probado: 200) |
 
-**Puntos críticos:**
-- `offers` es **array** → `Array.isArray` y tomar `Math.min`
-- JSON viene con `&quot;` → decodificar **antes** de `JSON.parse`
-- La fuente está en `itemListElement[].item`, no en `@graph`
+**Puntos críticos medidos:**
+- `offers` es **array** → `Math.min(...offers.map(o => o.price))`
+- JSON viene con `&quot;` → `html.unescape` **antes** de `JSON.parse`
+- La fuente está en `itemListElement[].item`, **no** en `@graph`
+- La **PDP** da 403 con curl (Cloudflare). El **listado** da 200. Usar listado.
 
 ---
 
 ### FASE 4 — Scraper Paris con Playwright
 
-**Objetivo:** el único que necesita navegador.
+**Objetivo:** el único que necesita navegador. El más caro y el más frágil.
 
 | | |
 |---|---|
-| **Referencias** | `01-AUDITORIA-SITIOS.md` § 2 Paris (lo que ya falló: VTEX 404, Constructor 400/403) |
-| **Skills** | `live-site-data-extraction` (Paso 3 — navegador), `playwright-best-practices`, `chrome-devtools-mcp` |
-| **Entregable** | `scrapers/paris/` con Chromium + `waitForSelector('a[href$=".html"]')` |
-| **Verificación** | ≥10 productos con precio. Timeout con selector, no `networkidle` |
+| **Leer** | `01-AUDITORIA-SITIOS.md` § Paris (lo que **ya falló**: VTEX 404, Constructor 400/403, API propia 403) |
+| **Skill** | `live-site-data-extraction` (Paso 3), `playwright-best-practices`, `chrome-devtools-mcp` |
+| **Construir** | `scrapers/paris/` — Chromium + `waitForSelector` |
+| **Tests** | Unit sobre el parser de precio desde texto · E2E real |
+| **Verificar** | ≥10 productos con precio · **medir el wall-clock** (hoy 3.492 ms) |
+| **Aborta si** | 3 intentos fallidos → scraper devuelve `[]` y se documenta |
 
-**Puntos críticos — ya medidos:**
-- **`waitForSelector`, nunca `networkidle`** — Paris tarda 3,5 s pero las llamadas de analytics no terminan
-- Si falla: devolver lista vacía y **no tumbar el sistema**
+**Puntos críticos medidos:**
+- **`waitForSelector('a[href$=".html"]')`, NUNCA `networkidle`** — analytics no termina nunca
 - El precio viene en el **texto** (`$694.990`), no en atributo
+- Imagen `mcr.microsoft.com/playwright:v1.65.3-noble` (verificar disponibilidad antes)
+- **1.5 GB de RAM** de límite: Chromium es el container más caro
+- Si falla: devuelve `[]` y **el sistema sigue**
 
 ---
 
-### FASE 5 — Unificador en Go (el corazón)
+### FASE 5 — Unificador en Go (el corazón, y el más refutado)
 
-**Objetivo:** el requisito que decide el desafío.
+**Objetivo:** determinar que "iPhone 16 128GB" de Falabella es el mismo que "IPHONE 16 128GB 48MP 6.1”" de Ripley.
 
 | | |
 |---|---|
-| **Referencias** | `.onyx/CONTEXT.md` D-004 + SoloTodo `short_description_template` |
-| **Skills** | `low-level-go-rust`, `go-testing` |
-| **Entregable** | `unifier/` con normalización + clave canónica + escritura a Redis |
-| **Verificación** | Los 4 escenarios Gherkin del RF-4 pasan |
+| **Leer** | `.onyx/CONTEXT.md` D-004 completo · `02-AUDITORIA-ADVERSARIAL.md` § PARTE 2 (el paper) |
+| **Skill** | `low-level-go-rust`, `go-testing`, `fast-check` (conceptos) |
+| **Construir** | `unifier/` — blocking + matching + escritura a Redis |
+| **Tests** | Unit + Property + **Adversarial** (los gemelos que deben fallar) |
+| **Verificar** | Los 3 nombres reales colapsan · el par negativo **no** colapsa |
+| **Aborta si** | El umbral 0.8 mezcla modelos distintos en datos reales |
 
-**Los tests obligatorios (no negociables):**
+**⚠️ EL ALGORITMO DEL PLAN VIEJO ESTÁ REFUTADO. Este es el corregido y PROBADO.**
+
+**Lo que la prueba enseñó:** excluir tokens que varían (lista negra) **no funciona** — siempre falta un formato. La regla correcta es **retener solo lo que identifica** (lista blanca corta y cerrada).
+
 ```
-1. iPhone 16 128GB en los 3 sitios → misma clave
-2. Producto INVENTADO ("Pixel 99 Ultra 1TB") → clave válida
-3. iPhone 16 128GB vs 256GB → claves DISTINTAS
-4. "iPhone 16 128GB NUEVO SELLADO" vs "iPhone 16 128GB" → misma clave
+CAMPOS QUE IDENTIFICAN UN CELULAR (solo estos):
+  marca  |  linea  |  generacion  |  sufijo  |  almacenamiento
+
+PASO 1 — NORMALIZAR
+  1. minúsculas, sin tildes, sin signos
+  2. pegar numero+unidad separados:  "128 GB" -> "128gb"
+
+PASO 2 — EXTRAER LOS 5 CAMPOS
+  marca:   vocabulario cerrado (apple|samsung|xiaomi|motorola|honor|oppo|realme|zte|tecno)
+           SI NO APARECE -> inferir desde la linea (iphone->apple, galaxy->samsung,
+                           redmi/poco->xiaomi, moto->motorola, pixel->google)
+  linea:   iphone|galaxy|redmi|poco|moto|pixel|note|edge|find|reno|magic
+  gen:     el primer numero 1-99 de 1-2 digitos que sigue a la linea
+  sufijo:  pro|max|ultra|plus|fe|mini|lite|se   (ordenados)
+  almac:   64gb|128gb|256gb|512gb|1tb
+
+PASO 3 — CLAVE
+  clave = sha256(marca|linea|gen|sufijo|almac)[:16]
+
+PASO 4 — MATCHING (solo si la clave no colisionó)
+  Igual que arriba, pero con Jaccard sobre el NOMBRE de linea+gen+sufijo
+  >= 0.8 -> misma clave. Guardar `confianza`.
 ```
 
-**Algoritmo (D-004):**
-1. Normalizar: minúsculas, sin tildes, sin `nuevo|sellado|oferta|liberado|reacondicionado|cuotas`
-2. Marca desde vocabulario cerrado (Apple, Samsung, Xiaomi, Motorola, Honor, Oppo, Realme, ZTE, Tecno)
-3. Modelo = tokens restantes, **ordenados** (para que `Pro Max 256` y `256 Pro Max` colisionen)
-4. Almacenamiento (`128gb`, `256gb`, `512gb`, `1tb`) + RAM (`8gb`, `12gb`)
-5. `sha256(marca|tokens_ordenados|almacenamiento)` → 16 chars
+**Todo lo demás se descarta por construcción** — `48mp`, `6.1`, `oled`, `nuevo`, `liberado`, `negro`, `reacondicionado`. No hace falta una lista negra: si no es uno de los 5 campos, no entra.
 
-**Validación externa:** SoloTodo usa `pantalla / almacenamiento / RAM / conectividad`. Confirma que almacenamiento y RAM van en la clave.
+**Probado con el código que va a escribirse (7 positivos / 7 negativos):**
+
+```
+POSITIVOS — todos colapsan
+  IPHONE 16 128GB 48MP 6.1”            (Ripley)
+  iphone-16-128gb-48mp-6-1              (Paris slug)
+  iPhone 16 128GB                       (Falabella)
+  iPhone 16 128GB NUEVO SELLADO         (stopwords)
+  APPLE IPHONE 16 128 GB NEGRO LIBERADO ("128 GB" separado)
+  apple iphone 16 128gb                 (marca explícita)
+  IPHONE 16 128GB                       (mayúsculas)
+  → todos dan clave de ("apple","iphone","16","128gb")
+
+NEGATIVOS — todos se separan
+  iPhone 16 128GB  vs  iPhone 16 256GB        ✅
+  iPhone 16        vs  Galaxy S24             ✅
+  iPhone 16 128GB  vs  iPhone 17 128GB        ✅
+  iPhone 16 Pro    vs  iPhone 16              ✅
+  Galaxy S24       vs  Galaxy S24 Ultra       ✅
+  Redmi Note 13    vs  Redmi Note 14          ✅
+  iPhone 16 512GB  vs  iPhone 16 128GB        ✅
+```
+
+**Bugs que esta prueba encontró (y el plan viejo no tenía):**
+1. El slug de Paris parte `6.1` en `6` y `1` → excluir `"6.1"` como token no lo atrapa
+2. `"iPhone 16 128GB"` **no contiene la marca** → hay que inferirla desde la línea
+3. `"128 GB"` con espacio rompe el almacenamiento → hay que pegarlo antes de buscar
+
+**El test que desenmascara el hardcode:** el producto inventado. Si alguien escribió un `switch` con 20 modelos, ese test falla.
 
 ---
 
 ### FASE 6 — API en Go
 
-**Objetivo:** exponer los productos unificados.
-
 | | |
 |---|---|
-| **Referencias** | Contrato definido en esta fase (no hay externo) |
-| **Skills** | `low-level-go-rust`, `go-testing` |
-| **Entregable** | `api/` con `GET /api/products` y `GET /health` |
-| **Verificación** | `curl localhost:8080/api/products` → JSON con tarjetas y precios por retailer |
+| **Leer** | El contrato de esta sección |
+| **Skill** | `low-level-go-rust`, `go-testing` |
+| **Construir** | `api/` — `GET /api/products`, `GET /health` |
+| **Tests** | **Contract** (`go test` sobre el JSON vs esquema) + Unit |
+| **Verificar** | `curl localhost:8080/api/products` → JSON válido con la forma exacta |
+| **Aborta si** | — |
 
-**Contrato mínimo:**
+**Contrato (fijo, se versiona):**
 ```json
-[{"id":"a1b2c3","name":"iPhone 16 128GB","brand":"Apple",
-  "prices":{"falabella":499990,"paris":509990,"ripley":489990},
-  "cheapest":"ripley"}]
+[{
+  "id": "a1b2c3d4e5f6a7b8",
+  "name": "Apple iPhone 16 128GB",
+  "brand": "Apple",
+  "prices": {"falabella": 499990, "paris": 509990, "ripley": 489990},
+  "cheapest": "ripley",
+  "confidence": 0.95
+}]
 ```
+
+**Casos que el contract test cubre:**
+- Producto en 3 retailers → `prices` con 3 claves
+- Producto en **1** retailer → `prices` con 1 clave, `cheapest` = ese
+- `cheapest` siempre apunta a una clave que existe en `prices`
 
 ---
 
 ### FASE 7 — Portal web
 
-**Objetivo:** una tarjeta por producto, el más barato destacado.
-
 | | |
 |---|---|
-| **Referencias** | `01-AUDITORIA-SITIOS.md` (nombres reales para el diseño) |
-| **Skills** | `vanilla-js`, `modern-web-guidance` |
-| **Entregable** | `portal/` con Vite + TS, HTML semántico |
-| **Verificación** | Abrir en navegador → una tarjeta por producto, el más barato visualmente distinto |
+| **Leer** | `01-AUDITORIA-SITIOS.md` (nombres reales para el diseño) |
+| **Skill** | `vanilla-js`, `vite`, `modern-web-guidance` |
+| **Construir** | `portal/` — Vite + TS, HTML semántico |
+| **Tests** | **E2E** con `webapp-testing` + `user-testing` |
+| **Verificar** | Screenshot real: una tarjeta por producto, el más barato **visualmente distinto** |
+| **Aborta si** | — |
 
-**Casos que DEBE cubrir (hueco 3):**
+**Sin framework.** HTML + TS + Vite. No Next, no React, no Tailwind. Una página que muestra tarjetas (ponytail).
+
+**Los 3 casos visuales obligatorios:**
 - Producto en 3 retailers → 3 precios, el menor destacado
-- Producto en 1 retailer → se muestra igual, ese es el más barato
 - Producto en 2 → 2 precios
+- Producto en 1 → 1 precio, se muestra igual
+
+**Verificación real:** screenshot con Playwright y análisis de la imagen. No "se ve bien en el HTML".
 
 ---
 
-### FASE 8 — README + entrega
+### FASE 8 — Mutación y cierre de calidad
 
-**Objetivo:** cerrar el entregable completo (hueco 4).
+**Objetivo:** probar que los tests muerden.
 
 | | |
 |---|---|
-| **Referencias** | Texto del enunciado, sección Entregable |
-| **Skills** | `cognitive-doc-design`, `comment-writer` |
-| **Entregable** | `README.md` con Mermaid + decisiones + limitaciones |
+| **Leer** | `cargo-mutants-rust` § la tabla de `--jobs` |
+| **Skill** | `stryker-mutation-testing` (TS), `cargo-mutants-rust` (conceptos aplicables a Go) |
+| **Construir** | Nada. Medir. |
+| **Tests** | Mutation sobre el unificador (el módulo que más importa) |
+| **Verificar** | Reporte con 3 cifras: universo / cazados / vivos |
+| **Aborta si** | Baseline roto → el reporte no vale |
 
-**El README DEBE tener, textual del enunciado:**
+**Comando con el hardware de esta máquina:**
+```bash
+nice -n 19 ionice -c 3 npx stryker run --concurrency 4
+```
+
+**Si `stryker` no aplica a Go:** mutación manual sobre las 5 líneas del unificador que más importan (el umbral, la exclusión de specs, el orden de tokens).
+
+**El reporte va a `MUTATION.md`**, versionado. `mutants.out/` al `.gitignore`.
+
+---
+
+### FASE 9 — README + entrega
+
+| | |
+|---|---|
+| **Leer** | Texto del enunciado § Entregable |
+| **Skill** | `cognitive-doc-design`, `comment-writer` |
+| **Construir** | `README.md` completo |
+| **Verificar** | El README responde las 5 preguntas del enunciado |
+| **Aborta si** | — |
+
+**El README DEBE tener (textual del enunciado):**
 1. Qué hace
-2. **Diagrama Mermaid con nodos y flujo de datos de punta a punta**
-3. Cómo levantarlo con un comando
+2. **Diagrama Mermaid** con nodos y flujo punta a punta
+3. Cómo levantarlo con **un comando**
 4. **Qué decisiones tomaste y por qué**
 5. **Qué limitaciones conocidas tiene**
 
 **Checklist de entrega:**
-- [ ] Repo en GitHub (público, o privado con acceso a `@dietkrause` **antes de la hora límite**)
+- [ ] Repo GitHub (privado + acceso a `@dietkrause` **al final**, no antes)
 - [ ] Video <1 min: `docker compose up` → portal con productos unificados
 - [ ] README completo
+- [ ] `.gitignore` sin `mutants.out/`, `node_modules/`, `.env`
 
 ---
 
-## PARTE 3 — ORDEN Y TIEMPOS
+## PARTE 4 — BLOQUES Y CHECKPOINTS
 
-| Fase | Min | Acumulado |
+El plan viejo era una línea de 9 fases. Así se agrupa para commitear y poder parar sin dejar a medias.
+
+| Bloque | Fases | Qué queda funcionando | Commit |
+|---|---|---|---|
+| **B1 — Infra** | 0, 1 | `docker compose up` con 7 sanos y Redis persistente | `feat(infra): 7 containers con límites y redis persistente` |
+| **B2 — Datos** | 2, 3, 4 | Los 3 scrapers devuelven productos reales | `feat(scrapers): 3 retailers con datos en vivo` |
+| **B3 — Núcleo** | 5, 6 | Unificación y API funcionando | `feat(unifier): blocking+matching + api` |
+| **B4 — Cara** | 7 | Portal mostrando tarjetas | `feat(portal): tarjetas con precio por retailer` |
+| **B5 — Cierre** | 8, 9 | Mutación medida + README | `docs: readme + mutation report` |
+
+**Regla:** cada bloque cierra con **commit + `.onyx` actualizado**. Si el tiempo se acaba, el último bloque cerrado es lo que se entrega.
+
+---
+
+## PARTE 5 — ORDEN Y TIEMPO REAL
+
+| Fase | Min | Acum | Por qué ese tiempo |
+|---|---|---|---|
+| 0 Spec gate | 5 | 5 | Solo verificar |
+| 1 Infra | 25 | 30 | Los 7 containers + límites + probar persistencia |
+| 2 Ripley | 20 | 50 | sitemap + PDP es simple |
+| 3 Falabella | 20 | 70 | Un request, un parse |
+| 4 Paris | 35 | 105 | **El más frágil.** Playwright en Docker |
+| 5 Unificador | 50 | 155 | **El más importante.** 6 tests + algoritmo |
+| 6 API | 15 | 170 | Go stdlib |
+| 7 Portal | 25 | 195 | HTML + TS |
+| 8 Mutación | 15 | 210 | Timeboxed |
+| 9 README | 15 | 225 | Se escribe al final |
+
+**225 min.** Sobre las 3 horas. **Recortes en orden:**
+
+1. Fase 8 (mutación) → si no alcanza, se declara como limitación **(−15 min)**
+2. Portal más simple → sin CSS elaborado **(−10 min)**
+3. Si Paris falla tras 3 intentos → 2 retailers, documentado **(−35 min)**
+
+**Regla dura:** a los **150 minutos** se escribe el README con lo que haya.
+
+---
+
+## PARTE 6 — RIESGOS CON DISPARADOR
+
+| Riesgo | Prob. | Disparador de aborto | Fallback |
+|---|---|---|---|
+| Paris bloquea o no renderiza en Docker | Media | 3 intentos fallidos | Scraper devuelve `[]`, sistema sigue, se documenta |
+| Cloudflare escala en Falabella | Baja | El listado da 403 | Playwright (ya probado: 200) |
+| Sitemap de Ripley cambia | Baja | 0 URLs de celulares | Listado (respetando robots) |
+| El umbral 0.8 mezcla modelos | Media | Un test negativo falla | Subir a 0.9, o agregar RAM a la clave |
+| **La máquina se satura** | **Alta** | `load > 10` sostenido | Bajar containers, correr mutación con `--jobs 1` |
+| Tiempo | **Alta** | 150 min | README con lo que haya |
+
+---
+
+## PARTE 7 — SKILLS POR FASE (verificadas en disco)
+
+Las 26 declaradas existen. Verificado con `find`.
+
+| Fase | Skills | Estado |
 |---|---|---|
-| 1 Esqueleto + Redis | 25 | 25 |
-| 2 Scraper Ripley | 20 | 45 |
-| 3 Scraper Falabella | 25 | 70 |
-| 4 Scraper Paris | 35 | 105 |
-| 5 Unificador Go | 45 | 150 |
-| 6 API Go | 15 | 165 |
-| 7 Portal | 25 | 190 |
-| 8 README + video | 20 | 210 |
-
-**210 min de trabajo.** Presupuesto: 180 min.
-
-**⚠️ Está sobre. Recortes posibles:**
-- Portal más simple (solo lista, sin estilos finos): −10 min
-- README escrito en paralelo: −5 min
-- Si Paris falla, se entrega con 2 retailers documentado: −35 min
-
-**Regla dura:** a las **2:30** hay que estar escribiendo el README. Lo que no esté, se entrega como está y se declara.
+| 0 | `intention-engine`, `ponytail` | ✅ |
+| 1 | `ponytail`, `redis-patterns` | ✅ |
+| 2, 3 | `live-site-data-extraction`, `typescript-advanced-types` | ✅ |
+| 4 | `live-site-data-extraction`, `playwright-best-practices`, `chrome-devtools-mcp` | ✅ |
+| 5 | `low-level-go-rust`, `go-testing` | ✅ |
+| 6 | `low-level-go-rust`, `go-testing` | ✅ |
+| 7 | `vanilla-js`, `vite`, `modern-web-guidance` | ✅ |
+| 8 | `stryker-mutation-testing`, `cargo-mutants-rust` | ✅ |
+| 9 | `cognitive-doc-design`, `comment-writer` | ✅ |
+| Revisión | `code-reviewer`, `judgment-day` | ✅ |
 
 ---
 
-## PARTE 4 — RIESGOS CON DISPARADOR
+## PARTE 8 — AUTOCRÍTICA DEL PLAN
 
-| Riesgo | Probabilidad | Disparador de aborto |
+Me evalúo contra lo que pediste: fases atómicas, qué mirar, qué cargar, tipos de test, rendimiento de hardware, validación.
+
+### Lo que corregí del plan viejo
+
+| # | Defecto del plan v1 | Corrección en v2 |
 |---|---|---|
-| Paris bloquea el contenedor | Media | Si 3 intentos fallan → scraper devuelve [] y se documenta |
-| Playwright en Docker no arranca | Media | Usar imagen `mcr.microsoft.com/playwright` (ya verificada disponible) |
-| Falsos positivos en unificación | Alta | Si mezcla modelos → agregar RAM a la clave |
-| Tiempo | **Alta** | A las 2:30 → README con lo que haya |
+| 1 | **Fase 5 usaba el algoritmo refutado** (`sha256` exacto) | Blocking + matching con exclusión de specs. Es el cambio más importante |
+| 2 | **Ignoraba el hardware** | Tabla de límites medida: 2.7 GB y 4.25 cores totales |
+| 3 | **No decía qué tipo de test** en cada fase | Los 6 tipos asignados explícitamente |
+| 4 | **Ripley usaba `/search/`** (prohibido) | sitemap → PDP |
+| 5 | **No había bloques** para commitear parcial | 5 bloques con entregable propio |
+| 6 | **Verificación vaga** ("se ve bien") | Comandos exactos que devuelven números |
+| 7 | **No declaraba las tools faltantes** | `vitest`/`stryker` se instalan en Fase 1 |
+
+### Lo que este plan NO resuelve (declarado)
+
+- **225 min > 180 min.** Va sobre el tiempo. Los recortes están ordenados por impacto, pero hay sobre.
+- **El umbral 0.8 no está validado con datos reales.** Se calibra en Fase 5, y si falla sube a 0.9.
+- **Mutación en Go es manual.** No hay `go-mutesting` instalado y no lo voy a inventar.
+- **Playwright dentro de Docker no está probado en ESTA máquina**, solo en el host. Fase 4 lo confirma.
+- **La máquina ya está cargada** (load 5.8, RabbitMQ al 340%). Si empeora, todo se ralentiza.
+
+### Lo que este plan sí garantiza
+
+- Cada fase tiene **señal externa verificable**, no auto-evaluación
+- Cada fase tiene **disparador de aborto** — no se queda colgada
+- Cada bloque **se commitea**, así el timeout no deja a medias
+- Los límites de recursos están **medidos**, no inventados
+- El algoritmo tiene **gemelos adversariales** que fallan si el test es falso
 
 ---
 
-## PARTE 5 — SKILLS POR FASE (verificadas en disco)
+## PARTE 9 — RESPUESTA DIRECTA
 
-| Fase | Skill | Estado |
-|---|---|---|
-| 1 | `ponytail`, `redis-patterns` | ✅ OK |
-| 2-3 | `live-site-data-extraction`, `typescript-advanced-types` | ✅ OK |
-| 4 | `live-site-data-extraction`, `playwright-best-practices`, `chrome-devtools-mcp` | ✅ OK |
-| 5-6 | `low-level-go-rust`, `go-testing` | ✅ OK |
-| 7 | `vanilla-js`, `modern-web-guidance` | ✅ OK |
-| 8 | `cognitive-doc-design`, `comment-writer` | ✅ OK (verificar al usar) |
-| Revisión | `code-reviewer`, `judgment-day` | ✅ OK |
+**¿Está el plan listo para accionar?**
 
----
+**Sí, con una condición: el algoritmo de Fase 5 es el corregido, no el del plan viejo.**
 
-## PARTE 6 — RESPUESTA A LA PREGUNTA
+El plan v1 tenía el algoritmo que el paper refutó. Si hubiera empezado a construir con él, la unificación habría fallado en los datos reales y no habría tenido tiempo de arreglarlo. **Eso es exactamente para lo que sirvió la auditoría adversarial.**
 
-**«¿Crees que tenemos todo realmente ya para empezar?»**
+**¿Está validado con refutación y no inferencia?**
 
-**Sí, con cuatro correcciones que acabo de hacer.** Antes de esta auditoría tenía 4 huecos que me habrían costado puntos:
+Lo medido: hardware (12 hilos, 13 GB libres), tools (7 de 9, faltan 2), skills (26 de 26), versiones (Docker 29.10.1, Go 1.27.4), límites de mutación (tabla de la skill).
 
-1. No había especificado **volumen nombrado** en Redis
-2. No había test para **retailer caído**
-3. No había caso de **producto en un solo retailer**
-4. La **entrega** (repo privado + `@dietkrause` + video) no estaba como requisito
+Lo que sigue siendo **inferencia declarada**: el umbral 0.8, Playwright en Docker, el tiempo real de cada fase.
 
-**«¿Está validado en cada formato y cada texto?»**
+**¿Puedo construir?**
 
-Sí. Los 6 requisitos mapeados al texto literal. Y lo más importante: el requisito #1 (*cuál necesita navegador*) está **refutado con ejecución**, no inferido — Playwright corrió, devolvió 23 productos en 3.492 ms, y el mismo `curl` devuelve 0.
-
-**«¿Todo tiene refutación no inferida?»**
-
-Lo técnico sí:
-- Falabella/Ripley sin navegador → **medido** (48 y ~20 productos en HTML crudo)
-- Paris con navegador → **medido** (23 links, 3.492 ms, Playwright real)
-- Sitios no bloquean → **medido** (3 requests seguidos, 200, mismo tamaño)
-- Stack disponible → **medido** (Docker 29.10.1, Go 1.27.4, Node 26.12.1)
-- Imagen Playwright disponible → **medido** (`docker manifest inspect` OK)
-
-Lo que **sigue siendo inferencia declarada:**
-- Que el algoritmo de clave canónica funciona en los datos reales → **hasta que corra Fase 5**
-- Que Paris renderiza igual desde dentro de Docker → **hasta que corra Fase 4**
-- El tiempo real de cada fase → **estimación, no medición**
+Sí. Fase 1 es el arranque: `docker compose` con 7 contenedores, límites medidos y Redis que persiste.

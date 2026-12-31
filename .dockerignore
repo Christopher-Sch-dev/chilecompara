@@ -1,0 +1,34 @@
+# rol: reduce el contexto de build y evita copiar basura a las imagenes
+# Doc: docs.docker.com/build/concepts/context/ -> va en la raiz del contexto
+
+node_modules
+**/node_modules
+
+.git
+.gitignore
+.github
+
+# artefactos de build y test
+dist
+**/dist
+.stryker-tmp
+**/.stryker-tmp
+reports
+coverage
+*.tsbuildinfo
+
+# binarios de go compilados localmente
+unifier/unifier
+api/api
+
+# documentacion y capas del agente (no van a la imagen)
+*.md
+**/*.md
+.onyx
+.engram
+features
+referencias-auditorias
+spec
+
+# el compose no va dentro de las imagenes
+deploy

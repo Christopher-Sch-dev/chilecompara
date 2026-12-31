@@ -1,7 +1,30 @@
+# dependencias
 node_modules/
+.pnpm-store/
+
+# artefactos de build
 dist/
-.venv/
-__pycache__/
-*.log
+build/
+*.tsbuildinfo
+
+# mutation testing
+.stryker-tmp/
+reports/
+mutants.out/
+
+# go
+*.test
+*.out
+
+# env y secretos
 .env
+.env.*
+!.env.example
+
+# sistema
 .DS_Store
+*.log
+
+# binarios compilados de go
+unifier/unifier
+api/api

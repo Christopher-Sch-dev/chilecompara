@@ -1,0 +1,6 @@
+packages:
+  - 'scrapers/*'
+  - 'portal'
+
+allowBuilds:
+  esbuild: true

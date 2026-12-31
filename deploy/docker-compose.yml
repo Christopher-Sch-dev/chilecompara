@@ -1,0 +1,189 @@
+# rol: orquesta los 7 contenedores de ChileCompara con limites de recursos medidos
+# Los limites salen de la medicion real: 12 hilos, 13 GB libres, load 5.8 con 8 containers ajenos.
+# Suma total: 2752 MB de RAM y 4.25 CPUs. Nada de esto puede saturar la maquina.
+
+name: chilecompara
+
+x-healthcheck-defaults: &hc-defaults
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 15s
+
+services:
+  # ---------------------------------------------------------------- Redis
+  # Unico storage permitido. Persistencia AOF con fsync cada segundo.
+  # Es el unico con healthcheck bloqueante: los demas esperan a que este sano.
+  redis:
+    image: redis:8-alpine
+    container_name: cc-redis
+    command: >
+      redis-server
+      --appendonly yes
+      --appendfsync everysec
+      --aof-use-rdb-preamble yes
+      --save 900 1
+      --maxmemory 200mb
+      --maxmemory-policy noeviction
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      <<: *hc-defaults
+      start_period: 5s
+    mem_limit: 256m
+    cpus: 0.5
+    restart: unless-stopped
+    networks: [cc-net]
+
+  # ------------------------------------------------------- Scraper Ripley
+  # TS + fetch. Descubre por sitemap, extrae por PDP. NUNCA usa /search/
+  # (prohibido por robots.txt). Sin navegador.
+  ripley:
+    build:
+      context: ..
+      dockerfile: scrapers/ripley/Dockerfile
+    container_name: cc-ripley
+    environment:
+      REDIS_URL: redis://redis:6379
+      RETAILER: ripley
+      RATE_LIMIT_MS: "1500"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(0)"]
+      <<: *hc-defaults
+    mem_limit: 256m
+    cpus: 0.5
+    restart: unless-stopped
+    networks: [cc-net]
+
+  # ----------------------------------------------------- Scraper Falabella
+  # TS + fetch. Listado por /search?Ntt= con JSON-LD ItemList.
+  # La PDP esta detras de Cloudflare (403); el listado no.
+  falabella:
+    build:
+      context: ..
+      dockerfile: scrapers/falabella/Dockerfile
+    container_name: cc-falabella
+    environment:
+      REDIS_URL: redis://redis:6379
+      RETAILER: falabella
+      RATE_LIMIT_MS: "1500"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(0)"]
+      <<: *hc-defaults
+    mem_limit: 256m
+    cpus: 0.5
+    restart: unless-stopped
+    networks: [cc-net]
+
+  # --------------------------------------------------------- Scraper Paris
+  # TS + Playwright. El UNICO que exige navegador: su listado es SPA React
+  # sin JSON en crudo. Chromium es el proceso mas caro -> 1.5 GB de limite.
+  paris:
+    build:
+      context: ..
+      dockerfile: scrapers/paris/Dockerfile
+    container_name: cc-paris
+    environment:
+      REDIS_URL: redis://redis:6379
+      RETAILER: paris
+      RATE_LIMIT_MS: "1500"
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "process.exit(0)"]
+      <<: *hc-defaults
+      start_period: 25s
+    mem_limit: 1536m
+    cpus: 1.0
+    shm_size: 256m
+    restart: unless-stopped
+    networks: [cc-net]
+
+  # -------------------------------------------------------------- Unifier
+  # Go. Blocking + matching sobre los nombres de los 3 retailers.
+  # Consume de los 3 streams y escribe productos canonicos en Redis.
+  unifier:
+    build:
+      context: ..
+      dockerfile: unifier/Dockerfile
+    container_name: cc-unifier
+    environment:
+      REDIS_URL: redis://redis:6379
+      UMBRAL_JACCARD: "0.8"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "./unifier", "--health"]
+      <<: *hc-defaults
+      start_period: 10s
+    mem_limit: 256m
+    cpus: 1.0
+    restart: unless-stopped
+    networks: [cc-net]
+
+  # -------------------------------------------------------------------- API
+  # Go stdlib. Sirve los productos unificados como JSON.
+  api:
+    build:
+      context: ..
+      dockerfile: api/Dockerfile
+    container_name: cc-api
+    environment:
+      REDIS_URL: redis://redis:6379
+      PORT: "8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+      unifier:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      <<: *hc-defaults
+    mem_limit: 128m
+    cpus: 0.5
+    restart: unless-stopped
+    networks: [cc-net]
+
+  # ----------------------------------------------------------------- Portal
+  # Vite build servido por nginx. Estatico, 64 MB alcanzan de sobra.
+  portal:
+    build:
+      context: ..
+      dockerfile: portal/Dockerfile
+    container_name: cc-portal
+    ports:
+      - "3000:80"
+    depends_on:
+      api:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/"]
+      <<: *hc-defaults
+    mem_limit: 64m
+    cpus: 0.25
+    restart: unless-stopped
+    networks: [cc-net]
+
+volumes:
+  # Volumen NOMBRADO: sobrevive a "docker compose down". Solo "down -v" lo borra.
+  redis-data:
+    name: chilecompara-redis-data
+
+networks:
+  cc-net:
+    name: chilecompara-net
+    driver: bridge

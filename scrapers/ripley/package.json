@@ -1,0 +1,25 @@
+{
+  "name": "@chilecompara/ripley",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "mutate": "stryker run",
+    "start": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "redis": "^5.10.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2",
+    "fast-check": "^4.5.0",
+    "@stryker-mutator/core": "^10.3.0",
+    "@stryker-mutator/vitest-runner": "^10.3.0",
+    "@types/node": "^26.0.0",
+    "tsx": "^4.21.0"
+  }
+}

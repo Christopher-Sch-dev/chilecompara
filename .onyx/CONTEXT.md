@@ -49,45 +49,46 @@ Comparador de precios de smartphones (Chile) que scrapea **Falabella, Paris y Ri
 
 **Riesgo declarado:** si Cloudflare sube a challenge interactivo, el listado también cae. Mitigación: fallback a Playwright (ya probado que pasa el challenge pasivo).
 
-### D-004 — Clave canónica (REFUTADA Y CORREGIDA)
+### D-004 — Clave canónica (REFUTADA DOS VECES, ahora PROBADA)
 
-**Versión original (incorrecta):** `sha256(marca + tokens_ordenados + almacenamiento)`.
+**v1 (incorrecta):** `sha256(marca + tokens_ordenados + almacenamiento)`.
+Fallaba porque las specs (`48mp`, `6.1`) solo aparecen en 2 de 3 sitios → el hash no colisiona.
 
-**Por qué falla:** el paper arXiv:2611.19418v2 documenta el modo de falla exacto. Los nombres reales de nuestros 3 sitios lo confirman:
+**v2 (también incorrecta):** excluir tokens de specs con lista negra.
+Fallaba porque **una lista negra nunca está completa**: el slug de Paris parte `6.1` en `6` y `1`, y excluir el token `"6.1"` no los atrapa.
+
+**v3 (probada, 7/7 + 7/7):** lista **blanca** — retener solo los 5 campos que identifican.
+
+**v3.1 (corregida con DATOS REALES de Paris):** la generación puede venir **pegada a su sufijo** — `16e`, `16s`, `5c`. Con regex de dígitos puros, `iPhone 16e` quedaba con generación vacía y `iPhone 16` también, **perdiendo la distinción**. Detectado al scrapear Paris de verdad (10,2 s, 5 productos), no en el papel.
 
 ```
-Ripley:    "IPHONE 16 128GB 48MP 6.1”"
-Paris:     "iphone-16-128gb-48mp-6-1"
-Falabella: "iPhone 16 128GB"
+clave = sha256(marca | linea | generacion | sufijo | almacenamiento)[:16]
+
+marca:   apple|samsung|xiaomi|motorola|honor|oppo|realme|zte|tecno
+         (si no aparece, inferir desde la linea)
+linea:   iphone|galaxy|redmi|poco|moto|pixel|note|edge|find|reno|magic
+gen:     numero 1-99 de 1-2 digitos, INCLUSO pegado a sufijo: 16e, 16s, 5c
+sufijo:  pro|max|ultra|plus|fe|mini|lite|se|e|s|c|x|r|t|air|fold|flip (ordenados)
+almac:   64gb|128gb|256gb|512gb|1tb  (pegar "128 GB" antes de buscar)
 ```
 
-Los tokens `48mp` y `6.1”` están en dos sitios y **no en el tercero**. Un hash exacto **no colisiona**.
+**Probado con 4 productos reales de Paris:**
 
-**Versión corregida — blocking + matching (estructura del paper):**
-
-**Paso 1 — BLOCKING (exacto)**
-1. Normalizar: minúsculas, sin tildes, sin signos
-2. **Excluir tokens de specs que varían entre retailers**: `48mp`, `12mp`, `6.1`, `6.7`, `oled`, `amoled`, `5g`, `4g`
-3. Eliminar stopwords de retail: `nuevo|sellado|oferta|liberado|reacondicionado|cuotas`
-4. Extraer **marca** desde vocabulario cerrado (Apple, Samsung, Xiaomi, Motorola, Honor, Oppo, Realme, ZTE, Tecno)
-5. Extraer **almacenamiento** (`128gb`, `256gb`, `512gb`, `1tb`) y **RAM** (`8gb`, `12gb`)
-6. Extraer **modelo** = tokens restantes, **ordenados alfabéticamente**
-7. `clave = sha256(marca|modelo_ordenado|almacenamiento)`
-
-**Paso 2 — MATCHING (similitud, cuando el hash no colisiona)**
-- Jaccard sobre tokens del modelo, **umbral 0.8**
-- Si supera el umbral → misma clave
-- Guardar `confianza` junto al registro
-
-**Validación externa:** SoloTodo usa `pantalla / almacenamiento / RAM / conectividad` en su plantilla de ficha. Confirma que almacenamiento y RAM son discriminantes.
-
-**Test que desenmascara el error (obligatorio):**
 ```
-"IPHONE 16 128GB 48MP 6.1”"  (Ripley)
-"iphone 16 128 GB"            (Paris)
-"iPhone 16 128GB"             (Falabella)
-→ las tres DEBEN colapsar en la misma clave
+iPhone 16e 128GB 6.1" Negro      -> apple|iphone|16|e|128gb
+iPhone 16 128GB Ultramarino      -> apple|iphone|16||128gb        ← DISTINTO
+iPhone 18 Pro Max 256GB Burdeo   -> apple|iphone|18|max-pro|256gb
+iPhone 16 Plus 128GB Negro       -> apple|iphone|16|plus|128gb
 ```
+
+**Todo lo demás se descarta por construcción.** No hace falta lista negra.
+
+**Probado:** 7 casos positivos colapsan (incluye los 3 nombres reales de Ripley/Paris/Falabella), 7 negativos se separan.
+
+**Tres bugs que la prueba encontró y el diseño no tenía:**
+1. París parte `6.1` en `6` y `1` → la lista negra de tokens no lo atrapa
+2. `"iPhone 16 128GB"` no contiene la marca → inferirla desde la línea
+3. `"128 GB"` con espacio rompe el almacenamiento → normalizar antes
 
 ### D-005 — Colas con Redis Streams
 
@@ -156,6 +157,66 @@ El enunciado no lo pide, pero dice *«levantado completo con un solo comando»*.
 
 ---
 
+## FASE 1 — COMPLETA Y VERIFICADA (31 dic 2026)
+
+Los 7 contenedores levantan **`healthy`** con un solo `docker compose up -d`, medido:
+
+```
+cc-api        running  Up (healthy)
+cc-falabella  running  Up (healthy)
+cc-paris      running  Up (healthy)
+cc-portal     running  Up (healthy)
+cc-redis      running  Up (healthy)
+cc-ripley     running  Up (healthy)
+cc-unifier    running  Up (healthy)
+```
+
+### D-009 — Contexto de build en la raíz + `pnpm deploy`
+
+**Problema real:** `context: ../scrapers` **no incluía** `pnpm-workspace.yaml` ni `pnpm-lock.yaml`, que viven en la raíz del repo. El build fallaba con `failed to compute cache key: "/pnpm-workspace.yaml": not found`.
+
+**Decisión:** contexto de build = **raíz del repo** para los 6 servicios con Dockerfile. `.dockerignore` en la raíz del contexto (donde Docker lo exige, no en el subdirectorio).
+
+**Patrón oficial para monorepos pnpm** (doc `pnpm.io/docker`): `pnpm deploy --filter <pkg> --prod --legacy /out` copia solo lo que ese paquete necesita, en vez de arrastrar el workspace entero. Cada scraper se despliega aislado.
+
+### D-010 — Imagen base por scraper
+
+| Scraper | Base | Por qué |
+|---|---|---|
+| `ripley`, `falabella`, `portal` | `ghcr.io/pnpm/pnpm:12` + `pnpm runtime set node 26` | Node sin estar atado a la imagen base |
+| `paris` | `mcr.microsoft.com/playwright:v1.65.2-noble` | Chromium **no corre en Alpine**; la imagen oficial ya trae las libs de sistema |
+
+**`v1.65.3-noble` NO existe como imagen** (medido contra `mcr.microsoft.com/v2/playwright/tags/list`). El paquete npm sí tiene 1.65.3, pero la imagen se quedó en **v1.65.2**. Por eso `scrapers/paris/package.json` fija `playwright: "1.65.2"` exacto: si el paquete y la imagen no coinciden, Playwright busca un Chromium que no está.
+
+### D-011 — Tres bugs que solo aparecieron ejecutando
+
+1. **`.unref()` en el `setInterval`** → el proceso moría al vaciar el event loop y Docker lo reiniciaba en bucle (`Restarting (0)`). Un servicio debe quedarse vivo: sin `.unref()`.
+2. **`localhost` en los healthchecks** → resuelve a IPv6 (`::1`) pero nginx escucha solo IPv4 → `Connection refused` con el servicio sano. Los healthchecks usan **`127.0.0.1`**.
+3. **`time.Since(time.Now())`** en el latido del unifier → `uptime: "221ns"` (resta negativa). Se guarda `inicio` y se mide contra él.
+
+### Deuda eliminada (regla de Cris: nada instalado que no se use)
+
+| Elemento | Acción | Por qué |
+|---|---|---|
+| `go-mutesting` | **borrado** | usa `x/tools` de 2019, crashea con Go 1.27. Reemplazado por `ooze` |
+| `undici` (npm) | **quitado** de los 3 scrapers | Node 26 tiene `fetch` nativo global |
+| `@vitest/coverage-v8` | **quitado** | no se pidió, no se usa |
+| `unifier/main.go` | **borrado** | tenía `main()` duplicado; el real vive en `canonico.go` |
+
+### Tests que corren de verdad
+
+| Suite | Resultado |
+|---|---|
+| `scrapers/shared` vitest | **25/25 passed** (416 ms) |
+| `unifier` go test | **11/11 passed** |
+| `portal` tsc + vite build | limpio |
+
+### Contenedores: qué corre como quién
+
+Los scrapers corren como **uid 10001**, no root (verificado con `id` dentro del contenedor).
+
+---
+
 ## Próximo paso
 
-Construir Fase 1 (esqueleto + Redis), siguiendo `PLAN.md`.
+Fase 2: extracción real por retailer (sitemap/Falabella→listado, Ripley→sitemap, Paris→Playwright).
