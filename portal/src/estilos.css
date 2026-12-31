@@ -1,0 +1,168 @@
+/* rol: estilos del comparador. Sin framework: son ~120 lineas de CSS y una
+   dependencia menos que mantener. El producto ES la tabla de precios, asi que
+   el diseno prioriza que la diferencia entre tiendas se lea de un golpe. */
+
+:root {
+  --fondo: #0b0d12;
+  --superficie: #141821;
+  --borde: #232a38;
+  --texto: #e6e9f0;
+  --apagado: #8a93a6;
+  --acento: #34d399;
+  --alerta: #f87171;
+  --radio: 10px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 2rem 1.25rem 4rem;
+  background: var(--fondo);
+  color: var(--texto);
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  line-height: 1.5;
+}
+
+/* cabecera */
+header {
+  max-width: 1200px;
+  margin: 0 auto 2rem;
+}
+
+header h1 {
+  margin: 0 0 0.35rem;
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  letter-spacing: -0.02em;
+}
+
+header p {
+  margin: 0;
+  color: var(--apagado);
+  font-size: 0.9rem;
+}
+
+header .contador {
+  color: var(--acento);
+  font-variant-numeric: tabular-nums;
+}
+
+/* grilla responsive: cuantas mas columnas quepan, mejor, sin media queries */
+.grilla {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 1rem;
+}
+
+/* la tarjeta es lo que se escanea: nombre arriba, precios abajo */
+.tarjeta {
+  background: var(--superficie);
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  padding: 1rem 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+/* la tarjeta con 2+ tiendas se destaca: es el valor real del comparador */
+.tarjeta.comparable {
+  border-color: var(--acento);
+  box-shadow: 0 0 0 1px rgb(52 211 153 / 0.18);
+}
+
+.tarjeta h2 {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 600;
+  line-height: 1.35;
+  /* nombres largos de retailer: 2 lineas y corta, sin romper la grilla */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.marca {
+  margin: 0;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--apagado);
+}
+
+/* lista de precios: cada fila es una tienda */
+.precios {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.precio {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  padding: 0.3rem 0.5rem;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.02);
+}
+
+.precio .retailer {
+  color: var(--apagado);
+  text-transform: capitalize;
+}
+
+.precio .monto {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+/* el mas barato domina la tarjeta */
+.precio.barato {
+  background: rgb(52 211 153 / 0.1);
+}
+
+.precio.barato .retailer,
+.precio.barato .monto {
+  color: var(--acento);
+}
+
+.badge {
+  font-size: 0.65rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--acento);
+  border: 1px solid rgb(52 211 153 / 0.4);
+  border-radius: 999px;
+  padding: 0.05rem 0.45rem;
+  white-space: nowrap;
+}
+
+/* estados */
+.vacio,
+.cargando,
+.error {
+  max-width: 1200px;
+  margin: 3rem auto;
+  text-align: center;
+  color: var(--apagado);
+}
+
+.error {
+  color: var(--alerta);
+}
+
+@media (max-width: 480px) {
+  body {
+    padding: 1.25rem 0.85rem 3rem;
+  }
+}
