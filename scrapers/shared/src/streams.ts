@@ -14,6 +14,10 @@ import type { Hallazgo } from './http.ts'
 
 const STREAM = 'productos:crudo'
 const VISTOS = 'productos:vistos'
+// ULTIMO_PRECIO guarda el ultimo precio publicado por oferta. Sin esto no hay
+// forma de detectar que un precio VOLVIO a un valor anterior (500->450->500),
+// porque la huella con precio chocaba con el primer scrape.
+const ULTIMO_PRECIO = 'productos:ultimo_precio'
 const TOPE = 5000
 
 export interface OpcionesPublicacion {
@@ -65,20 +69,24 @@ export async function publicar(
 
   try {
     const { createHash } = await import('node:crypto')
-    // La huella incluye el PRECIO. Antes era solo retailer|url, asi que un
-    // producto que bajaba o subia de precio se marcaba como duplicado y no se
-    // volvia a publicar: el precio quedaba congelado desde el primer scrape.
+    // La huella NO incluye el precio: compara contra el ULTIMO precio publicado.
+    // Con el precio dentro de la huella, la secuencia 500000 -> 450000 -> 500000
+    // republicaba la primera y la segunda, pero la tercera chocaba con la huella
+    // del primer scrape y el portal se quedaba mostrando 450000. Guardando el
+    // ultimo precio por oferta, cada cambio real se detecta y ningun retroceso
+    // se pierde.
     const huella = (h: Hallazgo): string =>
       createHash('sha256')
-        .update(`${h.retailer}|${h.url}|${h.precio}`)
+        .update(`${h.retailer}|${h.url}`)
         .digest('hex')
         .slice(0, 16)
 
     for (const h of hallazgos) {
       const clave = huella(h)
-      // SADD devuelve 1 si era nuevo, 0 si ya estaba: ahi se corta el duplicado
-      const nuevo = await cliente.sAdd(VISTOS, clave)
-      if (nuevo === 0) {
+      const precioPrevio = await cliente.hGet(ULTIMO_PRECIO, clave)
+
+      // Sin cambio de precio: es un duplicado y se corta aca.
+      if (precioPrevio === String(h.precio)) {
         resultado.duplicados++
         continue
       }
@@ -100,10 +108,11 @@ export async function publicar(
           // El costo de un recorte exacto cada 5000 entradas es despreciable.
           { TRIM: { strategy: 'MAXLEN', strategyModifier: '=', threshold: tope } },
         )
+        // Solo se registra el precio DESPUES de publicar: si el XADD falla,
+        // el proximo scrape vuelve a intentarlo con el precio real.
+        await cliente.hSet(ULTIMO_PRECIO, clave, String(h.precio))
         resultado.publicados++
       } catch (causa) {
-        // si falla el XADD, la marca de visto se revierte para reintentar despues
-        await cliente.sRem(VISTOS, clave).catch(() => 0)
         resultado.errores.push(causa instanceof Error ? causa.message : String(causa))
       }
     }

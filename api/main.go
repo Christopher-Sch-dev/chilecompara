@@ -21,11 +21,22 @@ import (
 )
 
 // Producto es un producto canonico con el precio de cada retailer.
+// ColorOferta es una variante de color concreta de un canonico.
+type ColorOferta struct {
+	Color  string `json:"color"`
+	Precio int64  `json:"precio"`
+	URL    string `json:"url"`
+}
+
 type Producto struct {
-	ID        string            `json:"id"`
-	Nombre    string            `json:"name"`
-	Marca     string            `json:"brand"`
-	Precios   map[string]int64  `json:"prices"`
+	ID      string           `json:"id"`
+	Nombre  string           `json:"name"`
+	Marca   string           `json:"brand"`
+	Precios map[string]int64 `json:"prices"`
+	// Colores declara las variantes del mismo modelo, agrupadas por tienda.
+	Colores map[string][]ColorOferta `json:"colores,omitempty"`
+	// Ofertas es cuantas ofertas concretas sostienen este canonico.
+	Ofertas   int               `json:"ofertas"`
 	URLs      map[string]string `json:"urls"`
 	MasBarato int64             `json:"cheapest"`
 	Confianza float64           `json:"confidence"`
@@ -40,6 +51,9 @@ type Canonic struct {
 		Retailer string `json:"retailer"`
 		Precio   int64  `json:"precio"`
 		URL      string `json:"url"`
+		// Color llega del unifier. Sin este campo el JSON lo descartaba en
+		// silencio y el portal no podia distinguir variantes del mismo modelo.
+		Color string `json:"color"`
 	} `json:"ofertas"`
 	MasBarato int64 `json:"masBarato"`
 }
@@ -50,11 +64,22 @@ type Canonic struct {
 // producto sobre el total. Un producto en las 3 tiendas vale 1.0; uno en una
 // sola vale 0.33. Es la unica medida de confianza que los datos sostienen.
 func aProducto(c Canonic) Producto {
+	// Un retailer puede tener VARIAS ofertas del mismo modelo (una por color).
+	// El mapa por retailer conserva la mas barata de cada tienda, y colores
+	// expone el resto para no perder el dato. Medido: Falabella lista el mismo
+	// equipo hasta 4 veces y antes solo sobrevivia la ultima leida.
 	precios := make(map[string]int64, len(c.Ofertas))
 	urls := make(map[string]string, len(c.Ofertas))
+	colores := make(map[string][]ColorOferta)
 	for _, o := range c.Ofertas {
-		precios[o.Retailer] = o.Precio
-		urls[o.Retailer] = o.URL
+		anterior, yaHay := precios[o.Retailer]
+		if !yaHay || o.Precio < anterior {
+			precios[o.Retailer] = o.Precio
+			urls[o.Retailer] = o.URL
+		}
+		if o.Color != "" {
+			colores[o.Retailer] = append(colores[o.Retailer], ColorOferta{Color: o.Color, Precio: o.Precio, URL: o.URL})
+		}
 	}
 	confianza := 0.0
 	if len(c.Ofertas) > 0 {
@@ -69,6 +94,8 @@ func aProducto(c Canonic) Producto {
 		URLs:      urls,
 		MasBarato: c.MasBarato,
 		Confianza: math.Round(confianza*100) / 100,
+		Ofertas:   len(c.Ofertas),
+		Colores:   colores,
 	}
 }
 

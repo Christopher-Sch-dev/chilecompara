@@ -71,6 +71,33 @@ type CamposProducto struct {
 	Ram string
 }
 
+// colores listados en el comercio chileno. El color NO es identidad: Falabella
+// lista el mismo equipo una vez por color y sin esto se cuentan como productos
+// distintos. SoloTodo lo modela igual: el color es una variante dentro de la
+// ficha, no un producto aparte.
+var colores = map[string]string{
+	"negro": "negro", "black": "negro", "blanco": "blanco", "white": "blanco",
+	"morado": "morado", "purple": "morado", "violeta": "morado", "lila": "morado",
+	"azul": "azul", "blue": "azul", "gris": "gris", "gray": "gris", "grey": "gris",
+	"grafito": "grafito", "graphite": "grafito", "plata": "plata", "silver": "plata",
+	"verde": "verde", "green": "verde", "rosa": "rosa", "pink": "rosa",
+	"dorado": "dorado", "gold": "dorado", "titanio": "titanio", "titanium": "titanio",
+	"naranja": "naranja", "orange": "naranja", "amarillo": "amarillo", "yellow": "amarillo",
+	"rojo": "rojo", "red": "rojo", "celeste": "celeste", "menta": "menta", "mint": "menta",
+	"burdeo": "burdeo", "beige": "beige", "coral": "coral",
+}
+
+// colorDe devuelve el color declarado en el nombre, o "" si no hay ninguno.
+// Se usa para MOSTRARLO en la oferta, nunca para decidir identidad.
+func colorDe(nombre string) string {
+	for _, t := range normalizar(nombre) {
+		if c, ok := colores[t]; ok {
+			return c
+		}
+	}
+	return ""
+}
+
 // normalizar pasa a minusculas, quita tildes y signos, y pega numero con unidad.
 func normalizar(texto string) []string {
 	var b strings.Builder

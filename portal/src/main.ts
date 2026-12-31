@@ -19,6 +19,9 @@ interface Producto {
   urls?: Record<string, string>
   cheapest: number
   confidence: number
+  // variantes de color del mismo modelo, por tienda
+  colores?: Record<string, { color: string; precio: number; url: string }[]>
+  ofertas?: number
 }
 
 const formatoCLP = new Intl.NumberFormat('es-CL', {
@@ -89,6 +92,13 @@ function tarjetaComparable(p: Producto): string {
       ? `<p class="ahorro">Ahorras <strong>${formatoCLP.format(diferencia)}</strong> comprando en ${esc(nombreTienda(tiendaBarata))}</p>`
       : ''
 
+  // Colores disponibles: es dato real del catalogo, no decoracion. Sin esto el
+  // usuario ve un solo precio por tienda y no sabe que hay variantes.
+  const colores = Object.entries(p.colores ?? {})
+    .flatMap(([retailer, lista]) => lista.map((c) => `${esc(c.color)} (${esc(nombreTienda(retailer))})`))
+  const coloresHtml =
+    colores.length > 1 ? `<p class="colores">Colores: ${colores.join(' · ')}</p>` : ''
+
   return `<article class="card comparable">
     <div class="card-cabecera">
       <h3>${esc(p.name)}</h3>
@@ -96,6 +106,7 @@ function tarjetaComparable(p: Producto): string {
     </div>
     <p class="mejor">${formatoCLP.format(precioBarato)}</p>
     ${ahorroHtml}
+    ${coloresHtml}
     <ul class="precios">${filas}</ul>
   </article>`
 }
@@ -131,6 +142,13 @@ async function cargar(): Promise<void> {
 
   try {
     const respuesta = await fetch('/api/products')
+    // La API responde 503 cuando Redis no esta disponible. Sin esta guarda,
+    // respuesta.json() devolvia {error:...} y el .filter() de abajo reventaba
+    // con un TypeError que el catch mostraba como error de red. El usuario
+    // veia lo mismo, pero el diagnostico era falso.
+    if (!respuesta.ok) {
+      throw new Error(`la API respondio ${respuesta.status}`)
+    }
     const productos: Producto[] = await respuesta.json()
 
     if (productos.length === 0) {

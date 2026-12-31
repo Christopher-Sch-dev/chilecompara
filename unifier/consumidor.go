@@ -41,6 +41,10 @@ type Oferta struct {
 	Retailer string `json:"retailer"`
 	Precio   int64  `json:"precio"`
 	URL      string `json:"url"`
+	// Color distingue variantes del MISMO modelo. SoloTodo lo guarda como
+	// lista de variantes dentro de una sola ficha, no como producto aparte.
+	// Nosotros lo exponemos por oferta para no perder el dato al agrupar.
+	Color string `json:"color,omitempty"`
 }
 
 // Canonico es un producto unificado entre tiendas.
