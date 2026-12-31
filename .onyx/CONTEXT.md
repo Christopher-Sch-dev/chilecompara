@@ -292,6 +292,73 @@ El index de Ripley tiene 5 hijos; `productos_1P` son 2 sub-sitemaps y `productos
 
 ---
 
+## FASE 3-5 — STREAMS, UNIFICACIÓN Y API (31 dic 2026)
+
+### Cadena completa verificada en el compose
+
+```
+scrapers (TS)  →  productos:crudo  →  unifier (Go)  →  hash canonicos  →  API (Go)  →  portal
+```
+
+| Etapa | Medido |
+|---|---|
+| Falabella → stream | 80 productos, 0 fallos |
+| Paris → stream | 40 productos, 0 fallos |
+| Ripley → stream | 40 productos, 0 fallos |
+| unifier consume | 160 crudos → **121 canónicos** |
+| API `/api/products` | 121 productos, **4 multi-tienda** |
+
+### Los 4 cruces reales (lo que el desafío pedía)
+
+| Producto | Falabella | Paris | Ripley | Diferencia |
+|---|---|---|---|---|
+| Galaxy A56 5G 12+256GB | **$529.990** | $569.990 | — | $40.000 |
+| Galaxy S22 128GB | **$284.990** | $499.990 | — | $215.000 |
+| Xiaomi 14T 512GB | **$599.990** | — | $969.990 | $370.000 |
+| Galaxy A36 128GB | — | $419.990 | **$299.990** | $120.000 |
+
+### D-016 — El comparador NO comparaba (bug de fondo, encontrado autocriticando)
+
+**Síntoma:** 74 canónicos y **cero** productos en más de una tienda. Un "comparador" que solo lista Falabella.
+
+**Dos bugs que se tapaban entre sí**, ambos en `separarGeneracion`:
+
+1. `"5G"`/`"4G"` se leían como **generación**. `Galaxy S24 FE 5G` → gen `5`.
+2. `"s24"` no se partía: la función exigía que el token **empezara con dígito**, y Samsung nombra con prefijo de letra. `Galaxy S20 FE` → gen vacía.
+
+Juntos: `S20 FE` y `S24 FE` producían **la misma clave** (`samsung|galaxy||fe|256gb`), y el `5G` de Paris contaminaba modelos ajenos.
+
+**Fix:** excluir redes móviles + aceptar prefijo de letra (`s24` → `s`+`24`). **3 tests nuevos** con los nombres reales que fallaron.
+
+**Lo que esto enseña:** el test de "los positivos colapsan" pasaba en verde con el bug puesto. Un test que solo prueba que A y B se juntan no prueba que C y D **no** se junten. Hacía falta el par negativo con dos modelos que difieren solo en la generación.
+
+### D-017 — La API leía una clave que nadie escribe
+
+`/api/products` hacía `GET productos:canonicos` (clave string). El unifier escribe en el **hash** `canonicos`. La API devolvía `[]` para siempre y el contrato "no cambiaba" solo porque nunca tenía datos.
+
+**Fix:** recorre el hash, traduce a la forma pública, ordena por precio ascendente y expone `/api/products/{clave}`. `confidence` = tiendas que confirman / 3 (dato real, no inventado).
+
+### D-018 — `~` no recorta en Redis
+
+`XADD MAXLEN ~ 5` dejó **12 entradas con tope 5**. El recorte aproximado con umbral chico no hace nada. Se usa `=` (exacto); el costo cada 5000 entradas es despreciable.
+
+### Deuda declarada
+
+- **El tope del stream nunca actúa en la práctica.** La dedup por `sha256(retailer|url)` impide superar ~120 entradas por ciclo, así que `MAXLEN 5000` es inalcanzable. Un tope inalcanzable se lee como protección y no lo es. Se deja porque acota el peor caso con la dedup caída.
+- **Cobertura cruzada baja (4 de 121).** Es consecuencia del vocabulario cerrado: solo se unifica lo que cae dentro de marca+línea+generación+sufijo+almacenamiento. Los reacondicionados y los nombres con texto libre quedan fuera por diseño.
+- **Paris y Ripley tardan 60-95 s por ciclo** (ritmo por dominio + descubrimiento). El intervalo es 600 s.
+
+### Tests
+
+| Suite | Resultado |
+|---|---|
+| `scrapers/shared` vitest | **95/95** (5 archivos) |
+| `unifier` go test | **23/23** (incluye 3 de generación) |
+| `tsc --noEmit` | 4 paquetes limpios |
+| `go vet` / `gofmt` | limpio |
+
+---
+
 ## Próximo paso
 
-Fase 3: publicación a Redis Streams y unificación en Go.
+Fase 6: portal consumiendo `/api/products` + README con Mermaid + video.

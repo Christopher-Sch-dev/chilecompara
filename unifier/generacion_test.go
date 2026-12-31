@@ -1,0 +1,47 @@
+// rol: prueba que la generacion se lea del numero de modelo y no de la red movil.
+//
+// Los cuatro casos salen de datos reales del compose: nombres que la primera
+// version del algoritmo unificaba mal.
+package main
+
+import "testing"
+
+func TestGeneracionNoEsLaRedMovil(t *testing.T) {
+	casos := []struct {
+		nombre string
+		gen    string
+	}{
+		{"Samsung Galaxy S24 FE 5G 256 GB Dual SIM", "24"},
+		{"Samsung Galaxy S20 FE 256GB - Reacondicionado", "20"},
+		{"Xiaomi POCO M6 PRO 4G 8GB+256GB Morado", "6"},
+		{"iPhone 16e 128GB", "16"},
+		{"Galaxy A56 5G 256GB", "56"},
+	}
+
+	for _, c := range casos {
+		campos := ExtraerCampos(c.nombre)
+		if campos.Generacion != c.gen {
+			t.Errorf("%q -> generacion %q, esperaba %q", c.nombre, campos.Generacion, c.gen)
+		}
+	}
+}
+
+func TestElMismoModeloColapsaConYNsinRed(t *testing.T) {
+	// un retailer escribe "5G" y otro no: tiene que ser el MISMO producto
+	a := ClaveCanonica("Samsung Galaxy S24 FE 5G 256GB")
+	b := ClaveCanonica("Samsung Galaxy S24 FE 256GB")
+
+	if a != b {
+		t.Fatalf("el mismo modelo dio claves distintas:\n  %q\n  %q", a, b)
+	}
+}
+
+func TestModelosDistintosNoColapsan(t *testing.T) {
+	// S20 FE y S24 FE son productos distintos y no pueden unirse
+	a := ClaveCanonica("Samsung Galaxy S20 FE 256GB")
+	b := ClaveCanonica("Samsung Galaxy S24 FE 256GB")
+
+	if a == b {
+		t.Fatalf("S20 FE y S24 FE no son el mismo producto, ambas dieron %q", a)
+	}
+}

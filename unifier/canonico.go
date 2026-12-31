@@ -107,22 +107,52 @@ func esAlmacenamiento(s string) bool {
 
 // separarGeneracion parte "16e" en generacion "16" y sufijo "e".
 // Con solo-digitos, "iPhone 16e" quedaba sin generacion y se confundia con "16".
+//
+// Se EXCLUYEN las redes moviles: "5G" y "4G" son conectividad, no generacion.
+// Medido con datos reales: "Galaxy S24 FE 5G" producia generacion "5" y
+// "Galaxy S20 FE" quedaba en "s20" -> sin generacion, asi que dos modelos
+// distintos del mismo FE no colapsaban entre tiendas.
 func separarGeneracion(token string) (gen string, sufijo string, ok bool) {
-	i := 0
+	// Se EXCLUYEN las redes moviles: "5g" y "4g" son conectividad, no generacion.
+	// Medido con datos reales: "Galaxy S24 FE 5G" producia generacion "5".
+	if token == "5g" || token == "4g" || token == "3g" || token == "lte" {
+		return "", "", false
+	}
+
+	// Prefijo de una letra antes del numero: "s24" -> "s" + "24", "a56" -> "a" + "56".
+	// Samsung y Xiaomi nombran asi. Sin esto, "Galaxy S24 FE" no extraia
+	// generacion y dos modelos distintos del mismo FE daban la misma clave.
+	inicio := 0
+	if len(token) > 1 && token[0] >= 'a' && token[0] <= 'z' {
+		inicio = 1
+	}
+
+	i := inicio
 	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
 		i++
 	}
-	if i == 0 || i > 2 {
+	if i == inicio || i-inicio > 2 {
 		return "", "", false
 	}
+	// el numero tiene que ir pegado al prefijo: "s24" si, "ss24" no
+	if i-inicio != len(token)-inicio && i+1 < len(token) && token[i] >= '0' && token[i] <= '9' {
+		return "", "", false
+	}
+
 	n := 0
-	for _, d := range token[:i] {
+	for _, d := range token[inicio:i] {
 		n = n*10 + int(d-'0')
 	}
 	if n < 1 || n > 99 {
 		return "", "", false
 	}
-	return token[:i], token[i:], true
+
+	resto := token[i:]
+	// "5g"/"4g" tambien entran como digitos+sufijo, por eso se revisa el sufijo
+	if resto == "g" && (n == 3 || n == 4 || n == 5) {
+		return "", "", false
+	}
+	return token[inicio:i], resto, true
 }
 
 // ExtraerCampos saca los cinco campos identificadores de un nombre de producto.
@@ -260,19 +290,90 @@ func main() {
 	}
 	log("conectado", map[string]any{"redis": url})
 
-	// En Fase 5 esto pasa a consumir los streams y escribir productos canonicos.
+	// El bucle corre en su propia goroutine y el latido sigue en el main: si el
+	// consumidor se cae, el latido lo delata en vez de morir en silencio.
 	salir := make(chan os.Signal, 1)
 	signal.Notify(salir, syscall.SIGINT, syscall.SIGTERM)
+
+	consumido := make(chan int, 1)
+	go bucleConsumo(ctx, rdb, consumido)
 
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-tick.C:
-			log("latido", map[string]any{"uptime": time.Since(inicio).Round(time.Second).String()})
+			select {
+			case n := <-consumido:
+				log("latido", map[string]any{
+					"uptime":     time.Since(inicio).Round(time.Second).String(),
+					"consumidos": n,
+				})
+			default:
+				log("latido", map[string]any{"uptime": time.Since(inicio).Round(time.Second).String()})
+			}
 		case <-salir:
 			log("deteniendo", nil)
 			return
+		}
+	}
+}
+
+// bucleConsumo lee el stream crudo, agrupa y publica los canonicos.
+//
+// Un error de lectura no mata el bucle: se registra y se reintenta. Redis
+// puede caerse y volver, y el unificador tiene que seguir cuando vuelva.
+func bucleConsumo(ctx context.Context, rdb *redis.Client, consumido chan<- int) {
+	const grupo = grupoDefault
+	const consumidor = "unifier-1"
+
+	if err := asegurarGrupo(ctx, rdb, grupo); err != nil {
+		log("grupo_fallido", map[string]any{"error": err.Error()})
+		return
+	}
+	log("grupo_listo", map[string]any{"grupo": grupo})
+
+	acumulado := 0
+	for {
+		msgs, err := leerLote(ctx, rdb, grupo, consumidor)
+		if err != nil {
+			log("lectura_fallida", map[string]any{"error": err.Error()})
+			time.Sleep(time.Second)
+			continue
+		}
+		if len(msgs) == 0 {
+			continue
+		}
+
+		lote := NuevoAgrupador()
+		for _, m := range msgs {
+			lote.Agregar(aCrudo(m))
+		}
+
+		canonicos := lote.Resultado()
+		if n, err := publicarCanonicos(ctx, rdb, canonicos); err != nil {
+			log("publicacion_fallida", map[string]any{"error": err.Error()})
+		} else {
+			acumulado += n
+			log("lote", map[string]any{
+				"leidos":     len(msgs),
+				"canonicos":  len(canonicos),
+				"publicados": n,
+			})
+		}
+
+		// ACK despues de publicar: si se cae antes, la entrada se reprocesa
+		ids := make([]string, 0, len(msgs))
+		for _, m := range msgs {
+			ids = append(ids, m.ID)
+		}
+		if err := rdb.XAck(ctx, streamCrudo, grupo, ids...).Err(); err != nil {
+			log("ack_fallido", map[string]any{"error": err.Error()})
+		}
+
+		select {
+		case consumido <- acumulado:
+		default:
 		}
 	}
 }
