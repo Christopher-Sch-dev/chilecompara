@@ -49,45 +49,35 @@ Comparador de precios de smartphones (Chile) que scrapea **Falabella, Paris y Ri
 
 **Riesgo declarado:** si Cloudflare sube a challenge interactivo, el listado también cae. Mitigación: fallback a Playwright (ya probado que pasa el challenge pasivo).
 
-### D-004 — Clave canónica (REFUTADA Y CORREGIDA)
+### D-004 — Clave canónica (REFUTADA DOS VECES, ahora PROBADA)
 
-**Versión original (incorrecta):** `sha256(marca + tokens_ordenados + almacenamiento)`.
+**v1 (incorrecta):** `sha256(marca + tokens_ordenados + almacenamiento)`.
+Fallaba porque las specs (`48mp`, `6.1`) solo aparecen en 2 de 3 sitios → el hash no colisiona.
 
-**Por qué falla:** el paper arXiv:2611.19418v2 documenta el modo de falla exacto. Los nombres reales de nuestros 3 sitios lo confirman:
+**v2 (también incorrecta):** excluir tokens de specs con lista negra.
+Fallaba porque **una lista negra nunca está completa**: el slug de Paris parte `6.1` en `6` y `1`, y excluir el token `"6.1"` no los atrapa.
+
+**v3 (probada, 7/7 + 7/7):** lista **blanca** — retener solo los 5 campos que identifican.
 
 ```
-Ripley:    "IPHONE 16 128GB 48MP 6.1”"
-Paris:     "iphone-16-128gb-48mp-6-1"
-Falabella: "iPhone 16 128GB"
+clave = sha256(marca | linea | generacion | sufijo | almacenamiento)[:16]
+
+marca:   apple|samsung|xiaomi|motorola|honor|oppo|realme|zte|tecno
+         (si no aparece, inferir desde la linea)
+linea:   iphone|galaxy|redmi|poco|moto|pixel|note|edge|find|reno|magic
+gen:     primer numero 1-99 de 1-2 digitos tras la linea
+sufijo:  pro|max|ultra|plus|fe|mini|lite|se (ordenados)
+almac:   64gb|128gb|256gb|512gb|1tb  (pegar "128 GB" antes de buscar)
 ```
 
-Los tokens `48mp` y `6.1”` están en dos sitios y **no en el tercero**. Un hash exacto **no colisiona**.
+**Todo lo demás se descarta por construcción.** No hace falta lista negra.
 
-**Versión corregida — blocking + matching (estructura del paper):**
+**Probado:** 7 casos positivos colapsan (incluye los 3 nombres reales de Ripley/Paris/Falabella), 7 negativos se separan.
 
-**Paso 1 — BLOCKING (exacto)**
-1. Normalizar: minúsculas, sin tildes, sin signos
-2. **Excluir tokens de specs que varían entre retailers**: `48mp`, `12mp`, `6.1`, `6.7`, `oled`, `amoled`, `5g`, `4g`
-3. Eliminar stopwords de retail: `nuevo|sellado|oferta|liberado|reacondicionado|cuotas`
-4. Extraer **marca** desde vocabulario cerrado (Apple, Samsung, Xiaomi, Motorola, Honor, Oppo, Realme, ZTE, Tecno)
-5. Extraer **almacenamiento** (`128gb`, `256gb`, `512gb`, `1tb`) y **RAM** (`8gb`, `12gb`)
-6. Extraer **modelo** = tokens restantes, **ordenados alfabéticamente**
-7. `clave = sha256(marca|modelo_ordenado|almacenamiento)`
-
-**Paso 2 — MATCHING (similitud, cuando el hash no colisiona)**
-- Jaccard sobre tokens del modelo, **umbral 0.8**
-- Si supera el umbral → misma clave
-- Guardar `confianza` junto al registro
-
-**Validación externa:** SoloTodo usa `pantalla / almacenamiento / RAM / conectividad` en su plantilla de ficha. Confirma que almacenamiento y RAM son discriminantes.
-
-**Test que desenmascara el error (obligatorio):**
-```
-"IPHONE 16 128GB 48MP 6.1”"  (Ripley)
-"iphone 16 128 GB"            (Paris)
-"iPhone 16 128GB"             (Falabella)
-→ las tres DEBEN colapsar en la misma clave
-```
+**Tres bugs que la prueba encontró y el diseño no tenía:**
+1. París parte `6.1` en `6` y `1` → la lista negra de tokens no lo atrapa
+2. `"iPhone 16 128GB"` no contiene la marca → inferirla desde la línea
+3. `"128 GB"` con espacio rompe el almacenamiento → normalizar antes
 
 ### D-005 — Colas con Redis Streams
 
