@@ -260,19 +260,90 @@ func main() {
 	}
 	log("conectado", map[string]any{"redis": url})
 
-	// En Fase 5 esto pasa a consumir los streams y escribir productos canonicos.
+	// El bucle corre en su propia goroutine y el latido sigue en el main: si el
+	// consumidor se cae, el latido lo delata en vez de morir en silencio.
 	salir := make(chan os.Signal, 1)
 	signal.Notify(salir, syscall.SIGINT, syscall.SIGTERM)
+
+	consumido := make(chan int, 1)
+	go bucleConsumo(ctx, rdb, consumido)
 
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-tick.C:
-			log("latido", map[string]any{"uptime": time.Since(inicio).Round(time.Second).String()})
+			select {
+			case n := <-consumido:
+				log("latido", map[string]any{
+					"uptime":    time.Since(inicio).Round(time.Second).String(),
+					"consumidos": n,
+				})
+			default:
+				log("latido", map[string]any{"uptime": time.Since(inicio).Round(time.Second).String()})
+			}
 		case <-salir:
 			log("deteniendo", nil)
 			return
+		}
+	}
+}
+
+// bucleConsumo lee el stream crudo, agrupa y publica los canonicos.
+//
+// Un error de lectura no mata el bucle: se registra y se reintenta. Redis
+// puede caerse y volver, y el unificador tiene que seguir cuando vuelva.
+func bucleConsumo(ctx context.Context, rdb *redis.Client, consumido chan<- int) {
+	const grupo = grupoDefault
+	const consumidor = "unifier-1"
+
+	if err := asegurarGrupo(ctx, rdb, grupo); err != nil {
+		log("grupo_fallido", map[string]any{"error": err.Error()})
+		return
+	}
+	log("grupo_listo", map[string]any{"grupo": grupo})
+
+	acumulado := 0
+	for {
+		msgs, err := leerLote(ctx, rdb, grupo, consumidor)
+		if err != nil {
+			log("lectura_fallida", map[string]any{"error": err.Error()})
+			time.Sleep(time.Second)
+			continue
+		}
+		if len(msgs) == 0 {
+			continue
+		}
+
+		lote := NuevoAgrupador()
+		for _, m := range msgs {
+			lote.Agregar(aCrudo(m))
+		}
+
+		canonicos := lote.Resultado()
+		if n, err := publicarCanonicos(ctx, rdb, canonicos); err != nil {
+			log("publicacion_fallida", map[string]any{"error": err.Error()})
+		} else {
+			acumulado += n
+			log("lote", map[string]any{
+				"leidos":     len(msgs),
+				"canonicos":  len(canonicos),
+				"publicados": n,
+			})
+		}
+
+		// ACK despues de publicar: si se cae antes, la entrada se reprocesa
+		ids := make([]string, 0, len(msgs))
+		for _, m := range msgs {
+			ids = append(ids, m.ID)
+		}
+		if err := rdb.XAck(ctx, streamCrudo, grupo, ids...).Err(); err != nil {
+			log("ack_fallido", map[string]any{"error": err.Error()})
+		}
+
+		select {
+		case consumido <- acumulado:
+		default:
 		}
 	}
 }
