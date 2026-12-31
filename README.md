@@ -101,15 +101,15 @@ equivocado.
 
 ## Resultado medido
 
-Con los tres retailers corriendo en el compose:
+Con los tres retailers corriendo en el compose (31 dic 2026, tras filtrar reacondicionados):
 
 | Etapa | Medido |
 |---|---|
 | Falabella extrae | 80 productos, 0 fallos |
 | Paris extrae | 40 productos, 0 fallos |
 | Ripley extrae | 40 productos, 0 fallos |
-| unifier agrupa | 160 crudos → **121 canónicos** |
-| API publica | 121 productos, **4 comparados entre tiendas** |
+| unifier agrupa | 206 crudos → **141 canónicos** |
+| API publica | 141 productos, **4 comparados entre tiendas** |
 
 Los cuatro cruces reales:
 
@@ -120,10 +120,50 @@ Los cuatro cruces reales:
 | Xiaomi 14T 512GB | **$599.990** | — | $969.990 | $370.000 |
 | Galaxy A36 128GB | — | $419.990 | **$299.990** | $120.000 |
 
+### Por qué solo 4 cruces, y por qué eso es correcto
+
+No es una falla del unificador: es lo que hay en los catálogos. Medido el 31 dic 2026:
+
+| Retailer | Productos | Reacondicionados/openbox | Nuevos |
+|---|---|---|---|
+| Falabella | 57 | 33 | 24 |
+| Paris | 34 | 21 | 13 |
+| Ripley | 36 | **0** | 36 |
+
+Ripley vende nuevo; los otros dos venden mayoritariamente refurbished. Un reacondicionado **no es
+el mismo producto** que el nuevo y compararlos cruzado sería mentir sobre el precio, así que se
+filtran (`USADO_FALABELLA` en `scrapers/shared/src/filtros.ts`). Al aplicar el filtro, Falabella
+publicó 43 nuevos y descartó 37 duplicados.
+
+Forzar más cruces requeriría inventar equivalencias. Preferimos 4 comparaciones verdaderas.
+
+
 ## Decisiones técnicas y sus consecuencias
 
-### Cloudflare bloquea por versión de curl, no por IP
+### La ficha de Falabella exige un navegador real
 
+El listado de Falabella responde 200 a curl (es HTML con JSON-LD `ItemList`), pero la **ficha de
+producto** devuelve 403 a cualquier cliente HTTP plano. Medido el 31 dic 2026, misma URL, mismo
+minuto, misma IP (`201.188.211.33` en host y contenedor):
+
+| Cliente | Resultado |
+|---|---|
+| `curl` 8.24 (alpine) ×3 | **403**, 292 KB de challenge, 0 bloques `ld+json` |
+| Chromium headless | **200**, `<title>APPLE Apple iPhone 18 Pro Max</title>`, `@type: Product` |
+
+La causa no es la IP ni el modo headless: es que **sin `userAgent` explícito de Chrome**,
+Cloudflare sirve el challenge. Con UA → 200. Y **no se debe abortar recursos** con
+`page.route`: con route bloqueando imágenes/fuentes → 403; sin route → 200.
+
+Requisitos de contenedor (doc oficial de Playwright/Docker): `--ipc=host` e `--init`. El
+`chromium` de apt en Debian aborta con SIGTRAP (RC=133) en contenedor; solo la imagen
+`mcr.microsoft.com/playwright:v1.65.2-noble` arranca.
+
+**Costo y límite:** cada ficha tarda ~40 s por el challenge. Por eso solo las primeras
+`FICHAS_NAVEGADOR` (2) se abren en el navegador para contrastar precio; el resto del listado se
+conserva tal como vino, marcado como no verificado en el log (`fichasNoVerificadas`).
+
+### Cloudflare bloquea por versión de curl, no por IP
 Ripley devolvía 403 desde el contenedor y 200 desde el host. No era la IP, ni las cabeceras, ni
 ALPN, ni la versión de TLS: era el binario.
 
