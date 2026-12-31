@@ -249,9 +249,19 @@ spec/            SPEC-001 a SPEC-004
 
 ## Deuda declarada
 
-- **Cobertura cruzada baja: 4 de 121.** Consecuencia del vocabulario cerrado. Los reacondicionados
-  y los nombres con texto libre quedan fuera por diseño. Ampliar el vocabulario sube la cobertura
-  y también el riesgo de falsos positivos.
+- **El canónico no usa el `part_number` del fabricante.** Auditado contra Solotodo
+  (`publicapi.solotodo.com`, 31 dic 2026): ellos identifican un producto por su SKU de fabricante
+  (`SM-A566EZKALTL`) y distinguen color y variante RAM/almacenamiento. Nuestro `ClaveCanonica`
+  usa `marca|línea|generación|sufijo|almacenamiento`, así que **colapsa colores** y depende de que
+  el nombre traiga el almacenamiento (110 de 141 lo traen). Consecuencia medible: el Galaxy A56
+  aparece como 6 tiendas en Solotodo y como 2 en este sistema.
+  **Por qué no se corrigió:** cambiar la identidad rompe las 23 pruebas del unifier y exige
+  re-unificar los 206 registros; con el plazo del desafío encima, un cambio así deja el sistema en
+  un estado no verificado. Es la mejora de mayor impacto pendiente.
+- **Cobertura cruzada baja: 4 de 141.** Consecuencia del vocabulario cerrado y de que Falabella
+  (33/57) y Paris (21/34) venden mayoritariamente reacondicionados contra Ripley (0/36) nuevo.
+  Ampliar el vocabulario sube la cobertura y también el riesgo de falsos positivos.
 - **Paris y Ripley tardan 60-95 s por ciclo.** Ritmo por dominio más descubrimiento. El intervalo
   es 600 s.
+
 - **El portal no tiene búsqueda ni filtros.** Con 121 productos no hace falta; con miles sí.
