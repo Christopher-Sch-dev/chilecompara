@@ -1,42 +1,53 @@
-# rol: imagen del scraper de Ripley (TS + fetch nativo, sin navegador).
+# rol: imagen del scraper de Falabella (curl para el listado + Chromium para la ficha).
 #
-# Contexto de build: la RAIZ del repo. pnpm necesita pnpm-workspace.yaml y el
-# lockfile en el contexto; con context=scrapers/ no los veia y el build fallaba.
+# POR QUE LLEVA NAVEGADOR — requisito 1 del desafio ("al menos uno requiere
+# renderizado de navegador"). Medido el 31 dic 2026 contra la ficha real:
 #
-# Patron oficial de pnpm para monorepos: pnpm deploy --filter --prod copia solo
-# lo que ese paquete necesita, en vez de copiar el workspace entero.
+#   curl 8.24 (alpine)  ->  HTTP 403 x3, 292 KB de challenge, 0 bloques ld+json
+#   Chromium headless   ->  HTTP 200, <title>APPLE Apple iPhone 18 Pro Max</title>
+#                           y ld+json con @type Product
+#
+# El LISTADO de Falabella si responde a curl, asi que se lee barato y solo las
+# primeras N fichas se abren en el navegador para confirmar el precio.
+#
+# Se usa la imagen oficial de Playwright y NO el chromium de apt: el binario de
+# Debian aborta con SIGTRAP (RC=133) dentro del contenedor incluso con
+# --no-sandbox --disable-breakpad --disable-crash-reporter. Medido, no supuesto.
+# La oficial pesa mas pero es la unica que arranca.
 
-# --- base: pnpm standalone, sin Node atado a la imagen base
-FROM ghcr.io/pnpm/pnpm:12 AS base
-RUN pnpm runtime set node 26 -g
-ENV PNPM_HOME=/pnpm
-ENV PATH=$PNPM_HOME:$PATH
+# --- base: pnpm + Chromium ya instalado y verificado por Playwright
+FROM mcr.microsoft.com/playwright:v1.65.2-noble AS base
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN npm install -g pnpm@12
 
-# --- build: instala con cache mount y despliega solo ripley
-FROM base AS build
 WORKDIR /src
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY scrapers/shared/package.json ./scrapers/shared/
 COPY scrapers/falabella/package.json ./scrapers/falabella/
 RUN --mount=type=cache,id=pnpm-store,target=/var/cache/pnpm \
     pnpm install --store-dir /var/cache/pnpm --frozen-lockfile --filter @chilecompara/falabella...
+
 COPY scrapers/shared ./scrapers/shared
 COPY scrapers/falabella ./scrapers/falabella
 # shared se compila a JS: Node no puede stripear tipos bajo node_modules
-RUN pnpm --filter @chilecompara/shared build
-RUN pnpm deploy --filter @chilecompara/falabella --prod --legacy /out
+RUN pnpm --filter @chilecompara/shared build \
+ && pnpm deploy --filter @chilecompara/falabella --prod --legacy /out
 
-# --- runtime: alpine, porque el curl importa
-#
-# Ripley responde 403 a curl 8.14 (el de Debian 13) y 200 con 8.24, en la misma
-# red y con la misma URL. Alpine trae 8.24 sin repos extra. Medido, no supuesto.
-# La etapa base es Debian, asi que el runtime arranca de alpine y copia el Node
-# que ya fijo `pnpm runtime set node 26`.
-FROM alpine:3 AS runtime
-RUN apk add --no-cache curl nodejs \
- && adduser -S -u 10001 app
-WORKDIR /app
-COPY --from=build --chown=10001:10001 /out ./
-USER 10001
+# --- runtime: misma base, sin las capas de compilacion
+FROM mcr.microsoft.com/playwright:v1.65.2-noble AS runtime
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 ENV NODE_ENV=production
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -u 10001 -M -s /usr/sbin/nologin app \
+ && mkdir -p /home/app/.cache /app \
+ && chown -R 10001:10001 /home/app /app
+
+WORKDIR /app
+COPY --from=base --chown=10001:10001 /out ./
+
+USER 10001
+ENV HOME=/home/app
+
 CMD ["node", "--experimental-strip-types", "src/main.ts"]

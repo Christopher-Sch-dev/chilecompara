@@ -27,9 +27,16 @@ export function esCelularParis(url: string): boolean {
 const MODELO_FALABELLA =
   /(iphone|galaxy\s*[as]\d|galaxy\s*(s|a|z|note)\s*\d|redmi|poco\s|moto\s*[gez]|infinix|tecno|honor\s*\d|oppo|realme|nokia|cubot|ulefone)/i
 
+// Reacondicionado / seminuevo / openbox NO son el mismo producto que el nuevo,
+// y compararlos cruzado seria mentir sobre el precio. Medido el 31 dic 2026: el
+// listado de Falabella devuelve mayoritariamente refurbished, y por eso casi no
+// cruzaba con Paris ni Ripley (que venden nuevo).
+const USADO_FALABELLA =
+  /(reacondicionado|seminuevo|semi\s*nuevo|open\s*box|openbox|refurbished|usado|grado\s*[abc])/i
+
 const ACCESORIO_FALABELLA =
   /(cargador|cable|funda|carcasa|l[áa]mina|protector|soporte|aud[íi]fono|parlante|adaptador|memoria|tarjeta|reloj|smartwatch|pulsera|tr[íi]pode|poder|banco)/i
 
 export function esCelularFalabella(nombre: string): boolean {
-  return MODELO_FALABELLA.test(nombre) && !ACCESORIO_FALABELLA.test(nombre)
+  return MODELO_FALABELLA.test(nombre) && !ACCESORIO_FALABELLA.test(nombre) && !USADO_FALABELLA.test(nombre)
 }
